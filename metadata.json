@@ -1,0 +1,6 @@
+{
+  "name": "PocketPilot",
+  "description": "Student expense tracker and pocket money financial dashboard with budgets, savings goals, AI money-saving insights, and receipt scanning.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
