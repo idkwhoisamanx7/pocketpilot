@@ -27,6 +27,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { usePocketPilot } from './PocketPilotProvider';
 import { AuthModal } from './AuthModal';
+import { NightStarsBackground } from './NightStarsBackground';
 import type { AppTab } from '@/lib/types';
 import defaultAvatarImg from '@/src/assets/images/student_avatar_default_1797059444802.jpg';
 
@@ -457,8 +458,11 @@ export function AppShell({ children, onOpenAddExpense }: AppShellProps) {
         )}
 
         {/* Main Scrollable Viewport */}
-        <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto">
-          {children}
+        <main className="relative flex-1 w-full overflow-hidden bg-white dark:bg-[#02040a] p-4 sm:p-6 pb-24 lg:pb-8 transition-colors duration-200">
+          {isDark && <NightStarsBackground />}
+          <div className="relative z-10 max-w-[1440px] w-full mx-auto">
+            {children}
+          </div>
         </main>
       </div>
 
