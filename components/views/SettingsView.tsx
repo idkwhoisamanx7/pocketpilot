@@ -148,7 +148,11 @@ export function SettingsView() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-4">
             <div className="h-16 w-16 rounded-2xl overflow-hidden bg-slate-200 dark:bg-slate-800 relative shrink-0">
-              {profile.avatar_url && profile.avatar_url.startsWith('data:image/') ? (
+              {profile.avatar_url &&
+              (profile.avatar_url.startsWith('data:image/') ||
+                profile.avatar_url.startsWith(
+                  'https://lh3.googleusercontent.com/'
+                )) ? (
                 <Image
                   src={profile.avatar_url}
                   alt={profile.full_name}

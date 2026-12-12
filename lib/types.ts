@@ -101,6 +101,7 @@ export type AppTab =
   | 'reports'
   | 'insights'
   | 'goals'
+  | 'rewards'
   | 'settings';
 
 export interface CategoryMeta {
@@ -219,3 +220,47 @@ export interface AIInsightsPayload {
   insights: AIInsightItem[];
   savingsOpportunityAmount: number;
 }
+
+export type PayoutMethod = 'bank_transfer' | 'upi';
+
+export interface RewardClaim {
+  id: string; // deterministic: `${user_id}_${reward_date}`
+  user_id: string;
+  reward_date: string; // YYYY-MM-DD
+  daily_target: number;
+  spent_amount: number;
+  base_coins: number;
+  streak_bonus: number;
+  coins_earned: number;
+  streak_day: number;
+  claimed_at: string;
+}
+
+export type RedemptionStatus = 'processing' | 'completed';
+
+export interface CoinRedemption {
+  id: string;
+  user_id: string;
+  reference_id: string;
+  coins_redeemed: number;
+  cash_amount: number;
+  currency: CurrencyCode;
+  payout_method: PayoutMethod;
+  account_holder_name: string;
+  bank_name?: string;
+  masked_account?: string; // e.g., ••••4821 (never stores raw full account number)
+  ifsc_code?: string;
+  upi_id?: string;
+  status: RedemptionStatus;
+  credited_to_income: boolean;
+  created_at: string;
+}
+
+export const REWARD_RULES = {
+  BASE_DAILY_COINS: 50,
+  STREAK_BONUS_STEP: 10,
+  MAX_STREAK_BONUS: 50,
+  MIN_REDEEM_COINS: 500,
+  COINS_PER_UNIT: 10, // 10 Coins = 1 unit of currency (e.g. 500 Coins = ₹50)
+  REDEEM_STEP_COINS: 100,
+} as const;

@@ -62,9 +62,10 @@ const PREVIEW_BARS = [
 ];
 
 export function LandingPage() {
-  const { enterDemoMode, pushToast } = usePocketPilot();
+  const { enterDemoMode, loginWithGoogle, pushToast } = usePocketPilot();
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('register');
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [infoModal, setInfoModal] = useState<'privacy' | 'contact' | null>(null);
   const [contactEmail, setContactEmail] = useState('');
   const [contactMessage, setContactMessage] = useState('');
@@ -72,6 +73,24 @@ export function LandingPage() {
   const openAuth = (mode: 'login' | 'register') => {
     setAuthMode(mode);
     setAuthModalOpen(true);
+  };
+
+  const handleQuickGoogleLogin = async () => {
+    setGoogleBusy(true);
+    try {
+      await loginWithGoogle();
+    } catch (err: unknown) {
+      pushToast({
+        title: 'Google Sign-In Unavailable',
+        description:
+          err instanceof Error
+            ? err.message
+            : 'Please try signing in via the login dialog.',
+        variant: 'warning',
+      });
+    } finally {
+      setGoogleBusy(false);
+    }
   };
 
   const handleContactSubmit = (e: React.FormEvent) => {
@@ -183,11 +202,26 @@ export function LandingPage() {
 
                   <button
                     type="button"
+                    disabled={googleBusy}
+                    onClick={() => void handleQuickGoogleLogin()}
+                    className="px-5 py-3.5 rounded-xl bg-white hover:bg-slate-100 text-slate-950 font-semibold text-sm flex items-center gap-2.5 transition-colors whitespace-nowrap disabled:opacity-60"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-5 w-5 rounded-full bg-slate-900 text-white text-[11px] font-extrabold flex items-center justify-center leading-none"
+                    >
+                      G
+                    </span>
+                    {googleBusy ? 'Connecting...' : 'Continue with Google'}
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={enterDemoMode}
-                    className="px-6 py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-white font-semibold text-sm flex items-center gap-2 transition-colors whitespace-nowrap"
+                    className="px-5 py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-white font-semibold text-sm flex items-center gap-2 transition-colors whitespace-nowrap"
                   >
                     <Compass className="h-4 w-4 text-teal-400" />
-                    Explore Dashboard
+                    Explore Demo
                   </button>
                 </div>
 
@@ -200,9 +234,9 @@ export function LandingPage() {
                     Already have an account? Sign in
                   </button>
                   <span aria-hidden="true">·</span>
-                  <span>Real-time Firebase Sync</span>
+                  <span>Daily Budget Coins &amp; Bank Payouts</span>
                   <span aria-hidden="true">·</span>
-                  <span>No ads or bank logins required</span>
+                  <span>Real-time Firebase Sync</span>
                 </div>
               </div>
 

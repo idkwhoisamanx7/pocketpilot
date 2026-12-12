@@ -15,6 +15,7 @@ import { BudgetsView } from './views/BudgetsView';
 import { ReportsView } from './views/ReportsView';
 import { InsightsView } from './views/InsightsView';
 import { GoalsView } from './views/GoalsView';
+import { RewardsView } from './views/RewardsView';
 import { SettingsView } from './views/SettingsView';
 import type { Transaction } from '@/lib/types';
 
@@ -92,6 +93,7 @@ function PocketPilotWorkspace() {
         {activeTab === 'reports' && <ReportsView />}
         {activeTab === 'insights' && <InsightsView />}
         {activeTab === 'goals' && <GoalsView />}
+        {activeTab === 'rewards' && <RewardsView />}
         {activeTab === 'settings' && <SettingsView />}
       </AppShell>
 

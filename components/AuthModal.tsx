@@ -12,6 +12,8 @@ import {
   ArrowRight,
   Compass,
   Check,
+  Loader2,
+  Copy,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { usePocketPilot } from './PocketPilotProvider';
@@ -47,14 +49,50 @@ function AuthModalContent({
   initialMode: 'login' | 'register';
   onClose: () => void;
 }) {
-  const { login, register, enterDemoMode } = usePocketPilot();
+  const { login, loginWithGoogle, register, enterDemoMode } = usePocketPilot();
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
+
+  const currentHostname =
+    typeof window !== 'undefined' ? window.location.hostname : '';
+  const isUnauthorizedDomainError = Boolean(
+    error && error.includes('Authorized domains')
+  );
+
+  const handleCopyHostname = async () => {
+    if (!currentHostname || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(currentHostname);
+      setCopiedHost(true);
+      setTimeout(() => setCopiedHost(false), 2500);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setError(null);
+    setGoogleSubmitting(true);
+    try {
+      await loginWithGoogle();
+      onClose();
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Google sign-in failed. Please try again.'
+      );
+    } finally {
+      setGoogleSubmitting(false);
+    }
+  };
 
   const hasMinLen = password.length >= 8;
   const hasNumber = /\d/.test(password);
@@ -169,11 +207,70 @@ function AuthModalContent({
               </div>
 
               {error && (
-                <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-start gap-2.5 text-xs text-rose-600 dark:text-rose-300">
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <span>{error}</span>
+                <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 space-y-2 text-xs text-rose-600 dark:text-rose-300">
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>{error}</span>
+                  </div>
+                  {isUnauthorizedDomainError && currentHostname && (
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-rose-500/20">
+                      <code className="text-[11px] font-mono truncate text-slate-900 dark:text-white bg-white/70 dark:bg-slate-950/70 px-2 py-1 rounded-md">
+                        {currentHostname}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyHostname()}
+                        className="px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 hover:opacity-90 transition-opacity"
+                      >
+                        {copiedHost ? (
+                          <>
+                            <Check className="h-3 w-3" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            Copy Domain
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
+
+              {/* Google Sign-In Button */}
+              <button
+                type="button"
+                onClick={() => void handleGoogleLogin()}
+                disabled={googleSubmitting || submitting}
+                className="w-full py-2.5 px-4 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
+              >
+                {googleSubmitting ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-teal-500" />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="h-5 w-5 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-extrabold text-slate-900 dark:text-white flex items-center justify-center leading-none"
+                  >
+                    G
+                  </span>
+                )}
+                {googleSubmitting
+                  ? 'Connecting to Google...'
+                  : 'Continue with Google'}
+              </button>
+
+              <div className="relative my-4">
+                <div className="absolute inset-0 flex items-center">
+                  <div className="w-full border-t border-slate-200 dark:border-slate-800" />
+                </div>
+                <div className="relative flex justify-center text-xs">
+                  <span className="px-2.5 bg-white dark:bg-[#0F172A] text-slate-500">
+                    or continue with email
+                  </span>
+                </div>
+              </div>
 
               <form onSubmit={handleSubmit} className="space-y-4">
                 {mode === 'register' && (

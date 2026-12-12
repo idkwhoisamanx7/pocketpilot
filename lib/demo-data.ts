@@ -2,6 +2,8 @@ import { toISODate } from './finance-engine';
 import type {
   AppNotification,
   CategoryBudget,
+  CoinRedemption,
+  RewardClaim,
   SavingsGoal,
   Transaction,
   UserProfile,
@@ -423,6 +425,62 @@ export function createDemoNotifications(): AppNotification[] {
       type: 'success',
       is_read: true,
       created_at: new Date(now.getTime() - 1000 * 60 * 60 * 24).toISOString(),
+    },
+  ];
+}
+
+export function createDemoRewardClaims(): RewardClaim[] {
+  // Leaves today (daysAgo(0)) unclaimed so demo users can immediately click "Claim Today's Coins",
+  // while starting with 570 available coins so Bank Account Redemption (>= 500 coins) is ready to test!
+  const entries = [
+    { daysBack: 11, spent: 280, streakDay: 1, bonus: 0 },
+    { daysBack: 10, spent: 410, streakDay: 2, bonus: 10 },
+    { daysBack: 9, spent: 190, streakDay: 3, bonus: 20 },
+    { daysBack: 8, spent: 340, streakDay: 4, bonus: 30 },
+    { daysBack: 7, spent: 510, streakDay: 5, bonus: 40 },
+    { daysBack: 6, spent: 165, streakDay: 6, bonus: 50 },
+    { daysBack: 5, spent: 520, streakDay: 7, bonus: 50 },
+    { daysBack: 4, spent: 349, streakDay: 8, bonus: 50 },
+    { daysBack: 2, spent: 355, streakDay: 1, bonus: 0 },
+    { daysBack: 1, spent: 335, streakDay: 2, bonus: 10 },
+  ];
+
+  return entries.map((e) => {
+    const rewardDate = daysAgo(e.daysBack);
+    const claimedDate = new Date();
+    claimedDate.setDate(claimedDate.getDate() - e.daysBack);
+    return {
+      id: `${DEMO_USER_ID}_${rewardDate}`,
+      user_id: DEMO_USER_ID,
+      reward_date: rewardDate,
+      daily_target: 650,
+      spent_amount: e.spent,
+      base_coins: 50,
+      streak_bonus: e.bonus,
+      coins_earned: 50 + e.bonus,
+      streak_day: e.streakDay,
+      claimed_at: claimedDate.toISOString(),
+    };
+  });
+}
+
+export function createDemoCoinRedemptions(): CoinRedemption[] {
+  const past = new Date();
+  past.setDate(past.getDate() - 5);
+  return [
+    {
+      id: 'demo-redeem-1',
+      user_id: DEMO_USER_ID,
+      reference_id: 'PP-PAY-482910',
+      coins_redeemed: 200,
+      cash_amount: 20,
+      currency: 'INR',
+      payout_method: 'upi',
+      account_holder_name: 'Ananya Sharma',
+      upi_id: 'ananya.sharma@okaxis',
+      status: 'completed',
+      credited_to_income: false,
+      created_at: past.toISOString(),
     },
   ];
 }

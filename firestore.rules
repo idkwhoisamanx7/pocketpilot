@@ -65,5 +65,35 @@ service cloud.firestore {
         && request.resource.data.user_id == request.auth.uid;
       allow delete: if isAuthenticated() && resource.data.user_id == request.auth.uid;
     }
+
+    // Daily budget reward claims: reward_claims/{uid}_{YYYY-MM-DD}
+    match /reward_claims/{claimId} {
+      allow read: if isAuthenticated() && resource.data.user_id == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.user_id == request.auth.uid
+        && claimId == request.auth.uid + '_' + request.resource.data.reward_date
+        && request.resource.data.coins_earned is number
+        && request.resource.data.coins_earned > 0
+        && request.resource.data.coins_earned <= 150
+        && request.resource.data.daily_target is number
+        && request.resource.data.daily_target > 0
+        && request.resource.data.spent_amount is number
+        && request.resource.data.spent_amount >= 0
+        && request.resource.data.spent_amount <= request.resource.data.daily_target;
+      allow update, delete: if false;
+    }
+
+    // Coin bank/UPI redemptions: coin_redemptions/{redemptionId}
+    match /coin_redemptions/{redemptionId} {
+      allow read: if isAuthenticated() && resource.data.user_id == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.user_id == request.auth.uid
+        && request.resource.data.coins_redeemed is number
+        && request.resource.data.coins_redeemed >= 500
+        && request.resource.data.cash_amount is number
+        && request.resource.data.cash_amount > 0
+        && request.resource.data.payout_method in ['bank_transfer', 'upi'];
+      allow update, delete: if false;
+    }
   }
 }

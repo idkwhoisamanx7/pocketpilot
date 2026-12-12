@@ -10,10 +10,12 @@ import React, {
 } from 'react';
 import {
   EmailAuthProvider,
+  GoogleAuthProvider,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   reauthenticateWithCredential,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   updatePassword,
   updateProfile as updateFirebaseAuthProfile,
@@ -34,9 +36,11 @@ import {
 import { auth, db } from '@/lib/firebase';
 import {
   createDemoBudgets,
+  createDemoCoinRedemptions,
   createDemoGoals,
   createDemoNotifications,
   createDemoProfile,
+  createDemoRewardClaims,
   createDemoTransactions,
   DEMO_USER_ID,
 } from '@/lib/demo-data';
@@ -45,15 +49,19 @@ import {
   formatCurrency,
   toISODate,
 } from '@/lib/finance-engine';
-import type {
-  AppNotification,
-  AppTab,
-  CategoryBudget,
-  ExpenseCategory,
-  NotificationSeverity,
-  SavingsGoal,
-  Transaction,
-  UserProfile,
+import {
+  REWARD_RULES,
+  type AppNotification,
+  type AppTab,
+  type CategoryBudget,
+  type CoinRedemption,
+  type ExpenseCategory,
+  type NotificationSeverity,
+  type PayoutMethod,
+  type RewardClaim,
+  type SavingsGoal,
+  type Transaction,
+  type UserProfile,
 } from '@/lib/types';
 
 export interface ToastItem {
@@ -63,12 +71,25 @@ export interface ToastItem {
   variant: 'default' | 'success' | 'warning' | 'danger';
 }
 
+export interface RedeemCoinsInput {
+  coins: number;
+  payoutMethod: PayoutMethod;
+  accountHolderName: string;
+  bankName?: string;
+  accountNumber?: string;
+  ifscCode?: string;
+  upiId?: string;
+  creditToIncome?: boolean;
+}
+
 interface DemoStorageShape {
   profile: UserProfile;
   transactions: Transaction[];
   budgets: CategoryBudget[];
   goals: SavingsGoal[];
   notifications: AppNotification[];
+  rewardClaims?: RewardClaim[];
+  coinRedemptions?: CoinRedemption[];
 }
 
 const DEMO_STORAGE_KEY = 'pocketpilot_demo_state_v1';
@@ -84,6 +105,12 @@ interface PocketPilotContextValue {
   budgets: CategoryBudget[];
   goals: SavingsGoal[];
   notifications: AppNotification[];
+  rewardClaims: RewardClaim[];
+  coinRedemptions: CoinRedemption[];
+  totalCoinsEarned: number;
+  totalCoinsRedeemed: number;
+  availableCoins: number;
+  currentStreak: number;
   firestoreError: string | null;
   activeTab: AppTab;
   setActiveTab: (tab: AppTab) => void;
@@ -92,6 +119,7 @@ interface PocketPilotContextValue {
   dismissToast: (id: string) => void;
   // Auth
   login: (email: string, password: string) => Promise<void>;
+  loginWithGoogle: () => Promise<void>;
   register: (fullName: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   enterDemoMode: () => void;
@@ -126,6 +154,9 @@ interface PocketPilotContextValue {
   ) => Promise<void>;
   contributeToGoal: (id: string, delta: number) => Promise<void>;
   deleteSavingsGoal: (id: string) => Promise<void>;
+  // Rewards & Bank Redemptions
+  claimDailyReward: (dateISO?: string) => Promise<RewardClaim>;
+  redeemCoinsToBank: (input: RedeemCoinsInput) => Promise<CoinRedemption>;
   // Notifications
   markNotificationRead: (id: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
@@ -139,11 +170,25 @@ function makeId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function buildDefaultProfile(uid: string, fullName: string, email: string): UserProfile {
+function getSafeGooglePhotoUrl(photoURL?: string | null): string | undefined {
+  if (photoURL && photoURL.startsWith('https://lh3.googleusercontent.com/')) {
+    return photoURL;
+  }
+  return undefined;
+}
+
+function buildDefaultProfile(
+  uid: string,
+  fullName: string,
+  email: string,
+  photoURL?: string | null
+): UserProfile {
+  const safeAvatar = getSafeGooglePhotoUrl(photoURL);
   return {
     id: uid,
     full_name: fullName || email.split('@')[0] || 'Student',
     email,
+    ...(safeAvatar ? { avatar_url: safeAvatar } : {}),
     monthly_income: 0,
     monthly_budget: 0,
     savings_target: 0,
@@ -173,8 +218,20 @@ function mapFirebaseAuthError(code?: string): string {
       return 'Password is too weak. Use at least 8 characters with letters and numbers.';
     case 'auth/invalid-email':
       return 'Please enter a valid email address.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google sign-in popup was closed before completing. Please try again.';
+    case 'auth/popup-blocked':
+      return 'Popup was blocked by your browser. Please allow popups for this site and try again.';
+    case 'auth/unauthorized-domain': {
+      const host =
+        typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return `Domain "${host}" is not authorized yet. Add it in Firebase Console → project unisphere-9590b → Authentication → Settings → Authorized domains.`;
+    }
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method.';
     case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not yet enabled in your Firebase Authentication console. Enable it in Firebase Console → Authentication → Sign-in method, or try Demo Mode.';
+      return 'This sign-in provider is not yet enabled in Firebase Console → Authentication → Sign-in method (project unisphere-9590b), or try Demo Mode.';
     case 'auth/too-many-requests':
       return 'Too many attempts. Please wait a moment before trying again.';
     case 'auth/network-request-failed':
@@ -182,6 +239,25 @@ function mapFirebaseAuthError(code?: string): string {
     default:
       return 'Authentication failed. Please try again or explore with the Demo Account.';
   }
+}
+
+function computeCurrentStreak(claims: RewardClaim[]): number {
+  if (claims.length === 0) return 0;
+  const claimedSet = new Set(claims.map((c) => c.reward_date));
+  const cursor = new Date();
+  const todayIso = toISODate(cursor);
+  if (!claimedSet.has(todayIso)) {
+    cursor.setDate(cursor.getDate() - 1);
+    if (!claimedSet.has(toISODate(cursor))) {
+      return 0;
+    }
+  }
+  let streak = 0;
+  while (claimedSet.has(toISODate(cursor))) {
+    streak += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return streak;
 }
 
 export function PocketPilotProvider({ children }: { children: React.ReactNode }) {
@@ -194,6 +270,8 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
   const [budgets, setBudgets] = useState<CategoryBudget[]>([]);
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [rewardClaims, setRewardClaims] = useState<RewardClaim[]>([]);
+  const [coinRedemptions, setCoinRedemptions] = useState<CoinRedemption[]>([]);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>('overview');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -231,12 +309,23 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
         budgets,
         goals,
         notifications,
+        rewardClaims,
+        coinRedemptions,
       };
       window.localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore storage quota issues
     }
-  }, [isDemoMode, profile, transactions, budgets, goals, notifications]);
+  }, [
+    isDemoMode,
+    profile,
+    transactions,
+    budgets,
+    goals,
+    notifications,
+    rewardClaims,
+    coinRedemptions,
+  ]);
 
   // Firebase auth listener
   useEffect(() => {
@@ -255,7 +344,8 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
               ...buildDefaultProfile(
                 user.uid,
                 user.displayName || '',
-                user.email || ''
+                user.email || '',
+                user.photoURL
               ),
               ...raw,
               id: user.uid,
@@ -271,7 +361,8 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
             const fresh = buildDefaultProfile(
               user.uid,
               user.displayName || '',
-              user.email || ''
+              user.email || '',
+              user.photoURL
             );
             await setDoc(userRef, fresh);
             setProfile(fresh);
@@ -285,7 +376,8 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
             buildDefaultProfile(
               user.uid,
               user.displayName || '',
-              user.email || ''
+              user.email || '',
+              user.photoURL
             )
           );
         } finally {
@@ -367,11 +459,45 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
       handleSnapError('notifications')
     );
 
+    const unsubClaims = onSnapshot(
+      query(collection(db, 'reward_claims'), where('user_id', '==', uid)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<RewardClaim, 'id'>),
+          }))
+          .sort((a, b) => b.reward_date.localeCompare(a.reward_date));
+        setRewardClaims(list);
+      },
+      (err) => {
+        console.error('Firestore reward_claims listener error:', err);
+      }
+    );
+
+    const unsubRedemptions = onSnapshot(
+      query(collection(db, 'coin_redemptions'), where('user_id', '==', uid)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<CoinRedemption, 'id'>),
+          }))
+          .sort((a, b) => b.created_at.localeCompare(a.created_at));
+        setCoinRedemptions(list);
+      },
+      (err) => {
+        console.error('Firestore coin_redemptions listener error:', err);
+      }
+    );
+
     return () => {
       unsubTx();
       unsubBudgets();
       unsubGoals();
       unsubNotifs();
+      unsubClaims();
+      unsubRedemptions();
     };
   }, [firebaseUser, isDemoMode]);
 
@@ -389,6 +515,16 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
           setBudgets(parsed.budgets || []);
           setGoals(parsed.goals || []);
           setNotifications(parsed.notifications || []);
+          setRewardClaims(
+            Array.isArray(parsed.rewardClaims)
+              ? parsed.rewardClaims
+              : createDemoRewardClaims()
+          );
+          setCoinRedemptions(
+            Array.isArray(parsed.coinRedemptions)
+              ? parsed.coinRedemptions
+              : createDemoCoinRedemptions()
+          );
           pushToast({
             title: 'Demo Account Loaded',
             description: 'Exploring interactive student data for Ananya Sharma.',
@@ -406,9 +542,11 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
     setBudgets(createDemoBudgets());
     setGoals(createDemoGoals());
     setNotifications(createDemoNotifications());
+    setRewardClaims(createDemoRewardClaims());
+    setCoinRedemptions(createDemoCoinRedemptions());
     pushToast({
       title: 'Demo Account Active',
-      description: 'All charts, budgets, and actions are live and interactive.',
+      description: 'All charts, budgets, rewards, and actions are live and interactive.',
       variant: 'success',
     });
   }, [pushToast]);
@@ -421,9 +559,11 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
     setBudgets(createDemoBudgets());
     setGoals(createDemoGoals());
     setNotifications(createDemoNotifications());
+    setRewardClaims(createDemoRewardClaims());
+    setCoinRedemptions(createDemoCoinRedemptions());
     pushToast({
       title: 'Demo Data Reset',
-      description: 'Restored original sample student transactions and goals.',
+      description: 'Restored original sample student transactions, rewards, and goals.',
       variant: 'default',
     });
   }, [isDemoMode, pushToast]);
@@ -446,6 +586,24 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
     },
     [pushToast]
   );
+
+  const loginWithGoogle = useCallback(async () => {
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const cred = await signInWithPopup(auth, provider);
+      setIsDemoMode(false);
+      setActiveTab('overview');
+      pushToast({
+        title: 'Signed in with Google',
+        description: `Welcome${cred.user.displayName ? `, ${cred.user.displayName}` : ''}!`,
+        variant: 'success',
+      });
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      throw new Error(mapFirebaseAuthError(code));
+    }
+  }, [pushToast]);
 
   const register = useCallback(
     async (fullName: string, email: string, password: string) => {
@@ -493,6 +651,8 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
       setBudgets([]);
       setGoals([]);
       setNotifications([]);
+      setRewardClaims([]);
+      setCoinRedemptions([]);
       setActiveTab('overview');
       pushToast({
         title: 'Exited Demo Mode',
@@ -507,6 +667,8 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
     setBudgets([]);
     setGoals([]);
     setNotifications([]);
+    setRewardClaims([]);
+    setCoinRedemptions([]);
     setActiveTab('overview');
     pushToast({
       title: 'Signed Out',
@@ -1071,6 +1233,273 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
     }
   }, [firebaseUser, isDemoMode, notifications, pushToast]);
 
+  const totalCoinsEarned = useMemo(
+    () => rewardClaims.reduce((sum, c) => sum + c.coins_earned, 0),
+    [rewardClaims]
+  );
+
+  const totalCoinsRedeemed = useMemo(
+    () => coinRedemptions.reduce((sum, r) => sum + r.coins_redeemed, 0),
+    [coinRedemptions]
+  );
+
+  const availableCoins = useMemo(
+    () => Math.max(0, totalCoinsEarned - totalCoinsRedeemed),
+    [totalCoinsEarned, totalCoinsRedeemed]
+  );
+
+  const currentStreak = useMemo(
+    () => computeCurrentStreak(rewardClaims),
+    [rewardClaims]
+  );
+
+  const claimDailyReward = useCallback(
+    async (dateISO?: string): Promise<RewardClaim> => {
+      if (!profile) {
+        throw new Error('Please sign in to claim daily budget coins.');
+      }
+      const dailyTarget = profile.alert_thresholds.dailyLimit;
+      if (!dailyTarget || dailyTarget <= 0) {
+        throw new Error('Set a daily spending target above 0 before claiming coins.');
+      }
+      const todayISO = toISODate(new Date());
+      const targetDate = dateISO || todayISO;
+      if (targetDate > todayISO) {
+        throw new Error('You cannot claim coins for a future date.');
+      }
+      if (rewardClaims.some((c) => c.reward_date === targetDate)) {
+        throw new Error('Daily coins for this date have already been claimed.');
+      }
+
+      const spentAmount = transactions
+        .filter((t) => t.type === 'expense' && t.transaction_date === targetDate)
+        .reduce((sum, t) => sum + t.amount, 0);
+
+      if (spentAmount > dailyTarget) {
+        throw new Error(
+          `Spending on ${targetDate} (${formatCurrency(spentAmount, profile.currency)}) exceeded your daily target (${formatCurrency(dailyTarget, profile.currency)}).`
+        );
+      }
+
+      // Compute streak leading into targetDate
+      const d = new Date(`${targetDate}T00:00:00`);
+      d.setDate(d.getDate() - 1);
+      const prevClaim = rewardClaims.find((c) => c.reward_date === toISODate(d));
+      const streakDay = prevClaim ? prevClaim.streak_day + 1 : 1;
+      const baseCoins = REWARD_RULES.BASE_DAILY_COINS;
+      const streakBonus = Math.min(
+        REWARD_RULES.MAX_STREAK_BONUS,
+        (streakDay - 1) * REWARD_RULES.STREAK_BONUS_STEP
+      );
+      const coinsEarned = baseCoins + streakBonus;
+
+      const uid = isDemoMode ? DEMO_USER_ID : profile.id;
+      const claimId = `${uid}_${targetDate}`;
+      const payload: Omit<RewardClaim, 'id'> = {
+        user_id: uid,
+        reward_date: targetDate,
+        daily_target: dailyTarget,
+        spent_amount: Math.round(spentAmount * 100) / 100,
+        base_coins: baseCoins,
+        streak_bonus: streakBonus,
+        coins_earned: coinsEarned,
+        streak_day: streakDay,
+        claimed_at: new Date().toISOString(),
+      };
+      const claimRecord: RewardClaim = { id: claimId, ...payload };
+
+      setRewardClaims((prev) =>
+        [claimRecord, ...prev.filter((c) => c.id !== claimId)].sort((a, b) =>
+          b.reward_date.localeCompare(a.reward_date)
+        )
+      );
+
+      pushToast({
+        title: `+${coinsEarned} Coins Earned!`,
+        description:
+          streakBonus > 0
+            ? `Under your daily target (${streakDay}-day streak includes +${streakBonus} bonus coins).`
+            : `Great discipline staying under ${formatCurrency(dailyTarget, profile.currency)}!`,
+        variant: 'success',
+      });
+
+      void createNotificationInternal(
+        `+${coinsEarned} PocketPilot Coins earned`,
+        `You stayed under your ${formatCurrency(dailyTarget, profile.currency)} daily target on ${targetDate}.`,
+        'success'
+      );
+
+      if (!isDemoMode && firebaseUser) {
+        void setDoc(doc(db, 'reward_claims', claimId), payload).catch((err) => {
+          console.error('Firestore reward_claims write error:', err);
+          setRewardClaims((prev) => prev.filter((c) => c.id !== claimId));
+          setFirestoreError(
+            'Could not save reward claim to Firestore. Make sure the updated firestore.rules are published for project unisphere-9590b.'
+          );
+          pushToast({
+            title: 'Reward Sync Failed',
+            description: 'Firestore rejected the coin claim. Check your security rules.',
+            variant: 'danger',
+          });
+        });
+      }
+
+      return claimRecord;
+    },
+    [
+      createNotificationInternal,
+      firebaseUser,
+      isDemoMode,
+      profile,
+      pushToast,
+      rewardClaims,
+      transactions,
+    ]
+  );
+
+  const redeemCoinsToBank = useCallback(
+    async (input: RedeemCoinsInput): Promise<CoinRedemption> => {
+      if (!profile) {
+        throw new Error('Please sign in to redeem coins.');
+      }
+      const coins = Math.floor(input.coins);
+      if (!Number.isFinite(coins) || coins < REWARD_RULES.MIN_REDEEM_COINS) {
+        throw new Error(
+          `You need at least ${REWARD_RULES.MIN_REDEEM_COINS} coins to redeem.`
+        );
+      }
+      if (coins > availableCoins) {
+        throw new Error(
+          `Insufficient coin balance. You currently have ${availableCoins} coins available.`
+        );
+      }
+
+      const holder = input.accountHolderName.trim();
+      if (holder.length < 2 || holder.length > 80) {
+        throw new Error('Please enter a valid account holder name.');
+      }
+
+      let bankName: string | undefined;
+      let maskedAccount: string | undefined;
+      let ifscCode: string | undefined;
+      let upiId: string | undefined;
+
+      if (input.payoutMethod === 'bank_transfer') {
+        const cleanBank = (input.bankName || '').trim();
+        const digits = (input.accountNumber || '').replace(/\D/g, '');
+        const cleanIfsc = (input.ifscCode || '').trim().toUpperCase();
+
+        if (cleanBank.length < 2 || cleanBank.length > 60) {
+          throw new Error('Please enter a valid bank name.');
+        }
+        if (digits.length < 9 || digits.length > 18) {
+          throw new Error('Bank account number must be 9 to 18 digits.');
+        }
+        if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfsc)) {
+          throw new Error('Enter a valid 11-character IFSC code (e.g. SBIN0001234).');
+        }
+        bankName = cleanBank;
+        maskedAccount = `••••${digits.slice(-4)}`;
+        ifscCode = cleanIfsc;
+      } else {
+        const cleanUpi = (input.upiId || '').trim().toLowerCase();
+        if (!/^[a-z0-9._-]{2,64}@[a-z0-9.-]{2,64}$/.test(cleanUpi)) {
+          throw new Error('Enter a valid UPI ID (e.g. yourname@okaxis).');
+        }
+        upiId = cleanUpi;
+      }
+
+      const cashAmount =
+        Math.round((coins / REWARD_RULES.COINS_PER_UNIT) * 100) / 100;
+      const uid = isDemoMode ? DEMO_USER_ID : profile.id;
+      const refNum = `PP-PAY-${Math.floor(100000 + Math.random() * 900000)}`;
+
+      const payload: Omit<CoinRedemption, 'id'> = {
+        user_id: uid,
+        reference_id: refNum,
+        coins_redeemed: coins,
+        cash_amount: cashAmount,
+        currency: profile.currency,
+        payout_method: input.payoutMethod,
+        account_holder_name: holder,
+        ...(bankName ? { bank_name: bankName } : {}),
+        ...(maskedAccount ? { masked_account: maskedAccount } : {}),
+        ...(ifscCode ? { ifsc_code: ifscCode } : {}),
+        ...(upiId ? { upi_id: upiId } : {}),
+        status: 'processing',
+        credited_to_income: Boolean(input.creditToIncome),
+        created_at: new Date().toISOString(),
+      };
+
+      const destinationLabel =
+        input.payoutMethod === 'bank_transfer'
+          ? `${bankName} (${maskedAccount})`
+          : upiId || 'UPI';
+
+      let record: CoinRedemption;
+      if (isDemoMode) {
+        record = { id: makeId('redeem'), ...payload };
+        setCoinRedemptions((prev) => [record, ...prev]);
+      } else if (firebaseUser) {
+        const redeemRef = doc(collection(db, 'coin_redemptions'));
+        record = { id: redeemRef.id, ...payload };
+        setCoinRedemptions((prev) => [
+          record,
+          ...prev.filter((r) => r.id !== redeemRef.id),
+        ]);
+        void setDoc(redeemRef, payload).catch((err) => {
+          console.error('Firestore coin_redemptions write error:', err);
+          setCoinRedemptions((prev) => prev.filter((r) => r.id !== redeemRef.id));
+          setFirestoreError(
+            'Could not save bank redemption to Firestore. Make sure the updated firestore.rules are published for project unisphere-9590b.'
+          );
+          pushToast({
+            title: 'Redemption Sync Failed',
+            description: 'Reverted redemption because Firestore rejected the write.',
+            variant: 'danger',
+          });
+        });
+      } else {
+        throw new Error('Authentication required to redeem coins.');
+      }
+
+      if (input.creditToIncome) {
+        void addTransaction({
+          title: `PocketPilot Coin Reward Payout (${refNum})`,
+          amount: cashAmount,
+          type: 'income',
+          category: 'Other Income',
+          payment_method: input.payoutMethod === 'upi' ? 'UPI' : 'Net Banking',
+          description: `Redeemed ${coins} coins to ${destinationLabel}`,
+          transaction_date: toISODate(new Date()),
+        });
+      }
+
+      pushToast({
+        title: 'Bank Redemption Submitted',
+        description: `${coins} coins (${formatCurrency(cashAmount, profile.currency)}) queued to ${destinationLabel}. Ref: ${refNum}`,
+        variant: 'success',
+      });
+
+      void createNotificationInternal(
+        `Coin payout requested (${refNum})`,
+        `Redeemed ${coins} coins for ${formatCurrency(cashAmount, profile.currency)} to ${destinationLabel}.`,
+        'success'
+      );
+
+      return record;
+    },
+    [
+      addTransaction,
+      availableCoins,
+      createNotificationInternal,
+      firebaseUser,
+      isDemoMode,
+      profile,
+      pushToast,
+    ]
+  );
+
   const value = useMemo<PocketPilotContextValue>(
     () => ({
       authLoading,
@@ -1083,6 +1512,12 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
       budgets,
       goals,
       notifications,
+      rewardClaims,
+      coinRedemptions,
+      totalCoinsEarned,
+      totalCoinsRedeemed,
+      availableCoins,
+      currentStreak,
       firestoreError,
       activeTab,
       setActiveTab,
@@ -1090,6 +1525,7 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
       pushToast,
       dismissToast,
       login,
+      loginWithGoogle,
       register,
       logout,
       enterDemoMode,
@@ -1105,6 +1541,8 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
       updateSavingsGoal,
       contributeToGoal,
       deleteSavingsGoal,
+      claimDailyReward,
+      redeemCoinsToBank,
       markNotificationRead,
       markAllNotificationsRead,
       clearAllNotifications,
@@ -1120,12 +1558,19 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
       budgets,
       goals,
       notifications,
+      rewardClaims,
+      coinRedemptions,
+      totalCoinsEarned,
+      totalCoinsRedeemed,
+      availableCoins,
+      currentStreak,
       firestoreError,
       activeTab,
       toasts,
       pushToast,
       dismissToast,
       login,
+      loginWithGoogle,
       register,
       logout,
       enterDemoMode,
@@ -1141,6 +1586,8 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
       updateSavingsGoal,
       contributeToGoal,
       deleteSavingsGoal,
+      claimDailyReward,
+      redeemCoinsToBank,
       markNotificationRead,
       markAllNotificationsRead,
       clearAllNotifications,

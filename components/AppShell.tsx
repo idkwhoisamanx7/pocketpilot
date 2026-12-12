@@ -22,6 +22,7 @@ import {
   ScanLine,
   Menu,
   X,
+  Coins,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { usePocketPilot } from './PocketPilotProvider';
@@ -41,6 +42,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'income', label: 'Pocket Money', icon: Wallet },
   { id: 'budgets', label: 'Budgets', icon: SlidersHorizontal },
   { id: 'goals', label: 'Savings Goals', icon: Target },
+  { id: 'rewards', label: 'Rewards', icon: Coins },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -81,6 +83,10 @@ const PAGE_TITLES: Record<AppTab, { title: string; subtitle: string }> = {
     title: 'Savings Goals',
     subtitle: 'Plan milestones and track contributions toward what matters next',
   },
+  rewards: {
+    title: 'Daily Coin Rewards & Bank Payouts',
+    subtitle: 'Stay under your daily spending target to earn coins and redeem to your bank account',
+  },
   settings: {
     title: 'Settings & Profile',
     subtitle: 'Account details, currency, alert thresholds, theme, and security',
@@ -106,6 +112,7 @@ export function AppShell({ children, onOpenAddExpense }: AppShellProps) {
     logout,
     updateUserProfile,
     firestoreError,
+    availableCoins,
   } = usePocketPilot();
 
   const [collapsed, setCollapsed] = useState(false);
@@ -242,6 +249,18 @@ export function AppShell({ children, onOpenAddExpense }: AppShellProps) {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab('rewards')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/12 hover:bg-amber-500/20 border border-amber-500/25 text-xs font-semibold text-amber-700 dark:text-amber-300 transition-colors whitespace-nowrap"
+              title="View Daily Coin Rewards & Bank Redemption"
+            >
+              <Coins className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+              <span className="font-mono tabular-nums">
+                {availableCoins.toLocaleString('en-IN')}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => onOpenAddExpense(true)}
@@ -395,7 +414,11 @@ export function AppShell({ children, onOpenAddExpense }: AppShellProps) {
               aria-label="Open profile and settings"
             >
               <div className="h-8 w-8 rounded-lg overflow-hidden bg-slate-200 dark:bg-slate-800 shrink-0 relative">
-                {profile?.avatar_url && profile.avatar_url.startsWith('data:image/') ? (
+                {profile?.avatar_url &&
+                (profile.avatar_url.startsWith('data:image/') ||
+                  profile.avatar_url.startsWith(
+                    'https://lh3.googleusercontent.com/'
+                  )) ? (
                   <Image
                     src={profile.avatar_url}
                     alt={profile.full_name}
