@@ -49,6 +49,9 @@ export function SettingsView() {
   const [savingsTarget, setSavingsTarget] = useState(
     String(profile?.savings_target || 0)
   );
+  const [dailyLimit, setDailyLimit] = useState(
+    String(profile?.alert_thresholds?.dailyLimit ?? 500)
+  );
   const [currency, setCurrency] = useState<CurrencyCode>(
     profile?.currency || 'INR'
   );
@@ -112,6 +115,10 @@ export function SettingsView() {
         savings_target: Math.max(0, Number(savingsTarget) || 0),
         currency,
         notifications_enabled: notificationsEnabled,
+        alert_thresholds: {
+          ...profile.alert_thresholds,
+          dailyLimit: Math.max(0, Number(dailyLimit) || 0),
+        },
       });
       pushToast({
         title: 'Settings Saved',
@@ -363,7 +370,23 @@ export function SettingsView() {
             />
           </div>
 
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              Daily Expense Limit ({CURRENCY_CONFIG[currency].symbol})
+            </label>
+            <input
+              type="number"
+              min="0"
+              value={dailyLimit}
+              onChange={(e) => setDailyLimit(e.target.value)}
+              className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+            />
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+              Used for daily overspend alerts and your Daily Rewards target.
+            </p>
+          </div>
+
+          <div className="sm:col-span-2 flex items-center justify-between p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2.5">
               <Bell className="h-4 w-4 text-teal-500" />
               <div>
@@ -373,7 +396,9 @@ export function SettingsView() {
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   Notify at {profile.alert_thresholds.warning}% /{' '}
                   {profile.alert_thresholds.critical}% /{' '}
-                  {profile.alert_thresholds.exceeded}%
+                  {profile.alert_thresholds.exceeded}% · Daily limit{' '}
+                  {CURRENCY_CONFIG[currency].symbol}
+                  {profile.alert_thresholds.dailyLimit ?? 0}
                 </p>
               </div>
             </div>
