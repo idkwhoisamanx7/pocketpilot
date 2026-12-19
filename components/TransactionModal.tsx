@@ -25,7 +25,7 @@ import {
   type Transaction,
 } from '@/lib/types';
 import { formatCurrency, toISODate } from '@/lib/finance-engine';
-import { scanReceiptLocally } from '@/lib/receipt-ocr';
+import { cleanScannedProductName, scanReceiptLocally } from '@/lib/receipt-ocr';
 
 interface TransactionModalProps {
   open: boolean;
@@ -155,17 +155,66 @@ function TransactionModalContent({
     if (raw === 'image/jpeg' || raw === 'image/jpg') return 'image/jpeg';
     if (raw === 'image/png') return 'image/png';
     if (raw === 'image/webp') return 'image/webp';
+    // Allow mobile camera/gallery formats like HEIC/HEIF to be converted to JPEG via canvas
+    if (raw.startsWith('image/')) return 'image/jpeg';
     const name = (file.name || '').toLowerCase();
     if (name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'image/jpeg';
     if (name.endsWith('.png')) return 'image/png';
     if (name.endsWith('.webp')) return 'image/webp';
+    if (name.endsWith('.heic') || name.endsWith('.heif') || name.endsWith('.bmp')) {
+      return 'image/jpeg';
+    }
     return null;
   };
 
-  const prepareReceiptImage = (
+  const prepareReceiptImage = async (
     file: File,
     normalizedMime: 'image/jpeg' | 'image/png' | 'image/webp'
   ): Promise<{ dataUrl: string; base64: string; mimeType: 'image/jpeg' | 'image/png' | 'image/webp' }> => {
+    const renderSourceToJpeg = (
+      source: CanvasImageSource,
+      srcWidth: number,
+      srcHeight: number
+    ) => {
+      const maxDim = 1800; // Crisp enough for small thermal-receipt fonts on mobile cameras
+      const scale = Math.min(1, maxDim / Math.max(1, Math.max(srcWidth, srcHeight)));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(srcWidth * scale));
+      canvas.height = Math.max(1, Math.round(srcHeight * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+
+      // Keep crisp quality (0.86), stepping down only if payload would be very large
+      let dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+      if (dataUrl.length > 4_800_000) {
+        dataUrl = canvas.toDataURL('image/jpeg', 0.75);
+      }
+      const base64 = dataUrl.split(',')[1] || '';
+      return { dataUrl, base64, mimeType: 'image/jpeg' as const };
+    };
+
+    // Prefer EXIF-orientation-aware createImageBitmap so portrait/rotated phone photos stay upright
+    if (typeof window !== 'undefined' && typeof window.createImageBitmap === 'function') {
+      try {
+        const bitmap = await window.createImageBitmap(file, {
+          imageOrientation: 'from-image',
+        });
+        try {
+          const rendered = renderSourceToJpeg(bitmap, bitmap.width, bitmap.height);
+          if (rendered && rendered.base64) return rendered;
+        } finally {
+          bitmap.close();
+        }
+      } catch {
+        // Fall through to FileReader + HTMLImageElement decoding
+      }
+    }
+
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('Could not read the selected image file.'));
@@ -173,7 +222,6 @@ function TransactionModalContent({
         const originalDataUrl = String(reader.result || '');
         const fallbackBase64 = originalDataUrl.split(',')[1] || '';
 
-        // Always resize/compress photos >500KB or >1280px so mobile receipts stay well under server body limits
         const img = new window.Image();
         img.onerror = () => {
           resolve({
@@ -184,49 +232,19 @@ function TransactionModalContent({
         };
         img.onload = () => {
           try {
-            const maxDim = 1280;
-            const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-            const shouldCompress =
-              scale < 1 || file.size > 500_000 || normalizedMime !== 'image/jpeg';
-
-            if (!shouldCompress) {
-              resolve({
-                dataUrl: originalDataUrl,
-                base64: fallbackBase64,
-                mimeType: normalizedMime,
-              });
+            const rendered = renderSourceToJpeg(img, img.width, img.height);
+            if (rendered && rendered.base64) {
+              resolve(rendered);
               return;
             }
-
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.max(1, Math.round(img.width * scale));
-            canvas.height = Math.max(1, Math.round(img.height * scale));
-            const ctx = canvas.getContext('2d');
-            if (!ctx) {
-              resolve({
-                dataUrl: originalDataUrl,
-                base64: fallbackBase64,
-                mimeType: normalizedMime,
-              });
-              return;
-            }
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.78);
-            const compressedBase64 = compressedDataUrl.split(',')[1] || '';
-            resolve({
-              dataUrl: compressedDataUrl,
-              base64: compressedBase64,
-              mimeType: 'image/jpeg',
-            });
           } catch {
-            resolve({
-              dataUrl: originalDataUrl,
-              base64: fallbackBase64,
-              mimeType: normalizedMime,
-            });
+            // Use raw fallback below
           }
+          resolve({
+            dataUrl: originalDataUrl,
+            base64: fallbackBase64,
+            mimeType: normalizedMime,
+          });
         };
         img.src = originalDataUrl;
       };
@@ -273,7 +291,9 @@ function TransactionModalContent({
       const parsedItems = rawItems
         .map((item, idx) => {
           const productName =
-            typeof item?.productName === 'string' ? item.productName.trim() : '';
+            typeof item?.productName === 'string'
+              ? cleanScannedProductName(item.productName)
+              : '';
           const parsedPrice = Number(item?.price);
           const price =
             Number.isFinite(parsedPrice) && parsedPrice > 0
@@ -356,7 +376,7 @@ function TransactionModalContent({
       if (!isStaticHost) {
         try {
           const controller = new AbortController();
-          const timer = window.setTimeout(() => controller.abort(), 20000);
+          const timer = window.setTimeout(() => controller.abort(), 30000);
           const res = await fetch('/api/ai/scan-receipt', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -619,7 +639,7 @@ function TransactionModalContent({
                         Upload Receipt Photo
                       </p>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        Separates each product, price, and quantity so items are never merged together.
+                        Extracts clean product names only (no serial numbers or quantities mixed in), with separate price &amp; qty fields.
                       </p>
                     </div>
                     <button
@@ -643,7 +663,7 @@ function TransactionModalContent({
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept="image/jpeg,image/png,image/webp"
+                      accept="image/*"
                       onChange={handleReceiptUpload}
                       className="hidden"
                     />

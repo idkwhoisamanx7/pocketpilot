@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { GEMINI_RECEIPT_MODEL, getGeminiClient } from '@/lib/gemini-server';
+import { cleanScannedProductName } from '@/lib/receipt-ocr';
 
 const ReceiptScanSchema = z.object({
-  imageBase64: z.string().min(32).max(8_000_000),
+  imageBase64: z.string().min(32).max(10_000_000),
   mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
 });
 
@@ -94,7 +95,7 @@ export async function POST(req: NextRequest) {
     const interaction = await ai.interactions.create({
       model: GEMINI_RECEIPT_MODEL,
       system_instruction:
-        'You are a fast receipt OCR extractor. Always separate every purchased item into its own individual entry with its own product name, unit price, and quantity. Never combine multiple products into a single name or sum their prices together. Never invent items not visible.',
+        'You are a high-accuracy receipt OCR extractor. Always separate every purchased item into its own individual entry with ONLY the clean product name, its unit price, and its integer quantity. Never put serial numbers, barcodes, HSN/SKU codes, or quantities inside productName. Fix obvious OCR glitches and preserve accurate spelling. Never invent items not visible.',
       input: [
         {
           type: 'image',
@@ -103,17 +104,17 @@ export async function POST(req: NextRequest) {
         },
         {
           type: 'text',
-          text: `Read this receipt image and extract EVERY individual purchased item separately into the "items" array:
-- productName: Clean, short name of that single product only (never join multiple products together with commas, "+", "&", or "and").
+          text: `Carefully read this receipt image (handle tilted or shadowed phone photos accurately) and extract EVERY individual purchased item separately into the "items" array:
+- productName: ONLY the clean, correctly spelled name of that single product (e.g. "Masala Dosa", "Cold Coffee", "Amul Milk"). STRICTLY EXCLUDE serial numbers (e.g. "1.", "02)", "#3", "S.No"), item codes/barcodes/HSN/SKU numbers, quantities (e.g. "2x", "Qty 2", "2 pcs", "3 nos"), currency symbols, tax tags, and prices. Never join multiple products together with commas, "+", "&", or "and".
 - price: The unit price for ONE unit of that item as a positive number (e.g. if receipt shows "2 x 45 = 90", return price 45 and quantity 2; if only line total 90 is shown for qty 2, divide 90 / 2 = 45; if no quantity is shown, use the line price). Use 0 if unreadable.
 - quantity: Positive integer quantity bought for that line item (default 1).
 
 Rules:
-- Skip subtotal, tax/GST/VAT summary, discount summary, rounding, grand total, cash tendered, and change lines.
+- Skip subtotal, tax/GST/VAT summary, discount summary, rounding, grand total, total qty, cash tendered, payment mode, store header, address, phone, date, and change lines.
 - Only include actual purchased products/items as separate entries in "items".
 - Only if individual line items are completely unreadable on the receipt, return a single entry with the store/brand name and final total (quantity 1).
 - Set confidence to "high", "medium", or "low".
-- If the image is not a receipt or is blurry/unreadable, return items [] and confidence "low".`,
+- If the image is not a receipt or is completely unreadable, return items [] and confidence "low".`,
         },
       ],
       generation_config: {
@@ -200,10 +201,7 @@ Rules:
     const items = rawItems
       .slice(0, 50)
       .map((entry) => {
-        const productName = String(entry?.productName || '')
-          .replace(/\s+/g, ' ')
-          .trim()
-          .slice(0, 100);
+        const productName = cleanScannedProductName(String(entry?.productName || ''));
         const price = parseNumericPrice(entry?.price);
         const parsedQty = Math.floor(Number(entry?.quantity));
         const quantity =
