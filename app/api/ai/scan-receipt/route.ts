@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { GEMINI_RECEIPT_MODEL, getGeminiClient } from '@/lib/gemini-server';
-import { cleanScannedProductName } from '@/lib/receipt-ocr';
+import {
+  cleanScannedProductName,
+  parseReceiptPrice,
+  validateReceiptExtraction,
+  type ReceiptSummaryTotals,
+  type ScannedReceiptItem,
+} from '@/lib/receipt-ocr';
 
 const ReceiptScanSchema = z.object({
   imageBase64: z.string().min(32).max(10_000_000),
@@ -95,7 +101,7 @@ export async function POST(req: NextRequest) {
     const interaction = await ai.interactions.create({
       model: GEMINI_RECEIPT_MODEL,
       system_instruction:
-        'You are a high-accuracy receipt OCR extractor. Always separate every purchased item into its own individual entry with ONLY the clean product name, its unit price, and its integer quantity. Never put serial numbers, barcodes, HSN/SKU codes, or quantities inside productName. Fix obvious OCR glitches and preserve accurate spelling. Never invent items not visible.',
+        'You are a precision receipt OCR and column-alignment extractor specialized in Indian (₹ / Rs. / INR) and international retail/restaurant receipts, including blurry, tilted, rotated, low-light, shadowed, and folded phone photos. Copy exact printed product names faithfully without inventing, replacing, correcting away brand spelling, or combining items. Never map a value from one row into another row. Never guess missing or unreadable values; flag uncertainty instead.',
       input: [
         {
           type: 'image',
@@ -104,21 +110,34 @@ export async function POST(req: NextRequest) {
         },
         {
           type: 'text',
-          text: `Carefully read this receipt image (handle tilted or shadowed phone photos accurately) and extract EVERY individual purchased item separately into the "items" array:
-- productName: ONLY the clean, correctly spelled name of that single product (e.g. "Masala Dosa", "Cold Coffee", "Amul Milk"). STRICTLY EXCLUDE serial numbers (e.g. "1.", "02)", "#3", "S.No"), item codes/barcodes/HSN/SKU numbers, quantities (e.g. "2x", "Qty 2", "2 pcs", "3 nos"), currency symbols, tax tags, and prices. Never join multiple products together with commas, "+", "&", or "and".
-- price: The unit price for ONE unit of that item as a positive number (e.g. if receipt shows "2 x 45 = 90", return price 45 and quantity 2; if only line total 90 is shown for qty 2, divide 90 / 2 = 45; if no quantity is shown, use the line price). Use 0 if unreadable.
-- quantity: Positive integer quantity bought for that line item (default 1).
+          text: `Read this receipt image carefully (compensate for tilt, rotation, fold lines, glare, shadows, or low light). Align columns horizontally row-by-row so each product's name, quantity, unit price, and line total come strictly from that SAME item row (including 2-line Indian receipts where the item name is on line 1 and qty/rate/amount is on line 2).
+
+Return JSON with:
+1. "items": one entry per purchased item, kept strictly separate:
+   - productName: Copy the EXACT printed product name as shown on the receipt. Do NOT invent, paraphrase, merge, or replace words. Keep printed pack/weight/volume descriptions that are part of the item (such as "500g", "1kg", "2L", "250ml"). EXCLUDE serial numbers ("1.", "02)", "#3", "S.No"), barcodes/HSN/SKU codes, purchase-count markers ("2x", "Qty 2", "2 pcs", "3 nos"), currency symbols, tax tags, and prices.
+   - quantity: Integer purchased count (>= 1). Recognize formats like "1x50", "2x100", "Qty 3", "3 pcs", "2 nos". IMPORTANT: for weight/volume labels like "500g", "1kg", "2L" priced as one pack/item OR priced by rate (e.g. "Tomatoes 500g @ 60/kg = 30.00"), set quantity = 1 and price = the actual cost paid for that pack/weight (30.00).
+   - price: The UNIT price (rate per 1 purchased count) as a positive number. Never confuse unit price with line total, discount, tax, or grand total. If receipt shows "2 x 45 = 90" or "2x100 = 200", price is 45 (or 100) and lineTotal is 90 (or 200). If only line total is visible for qty 2, divide lineTotal / qty and set uncertain = true with a brief reason if ambiguous. Set price = 0 if unreadable (do NOT guess).
+   - lineTotal: The printed total amount for that single item row (0 if no separate line total is printed).
+   - uncertain: true if the item name, quantity, unit price, or row alignment is blurry, folded, faded, partially hidden, or mathematically uncertain; otherwise false.
+   - uncertaintyReason: Short plain-English reason when uncertain is true (empty string when false).
+
+2. "summary": Printed bill summary numbers from the bottom of the receipt (use 0 when a field is NOT printed — NEVER guess):
+   - subtotal: Sub-total / gross item total BEFORE tax and discount (or taxable value if that is the item sum).
+   - discount: Total discount / savings / promo deduction as a positive number.
+   - tax: Sum of printed taxes (CGST + SGST + IGST + VAT + GST + Cess).
+   - grandTotal: Final payable / net bill total / grand total.
+
+3. "confidence": "high", "medium", or "low".
 
 Rules:
-- Skip subtotal, tax/GST/VAT summary, discount summary, rounding, grand total, total qty, cash tendered, payment mode, store header, address, phone, date, and change lines.
-- Only include actual purchased products/items as separate entries in "items".
-- Only if individual line items are completely unreadable on the receipt, return a single entry with the store/brand name and final total (quantity 1).
-- Set confidence to "high", "medium", or "low".
-- If the image is not a receipt or is completely unreadable, return items [] and confidence "low".`,
+- Read Indian currency symbols (₹, Rs., INR) and Indian/Western commas (e.g. 1,250.00) accurately.
+- Do NOT put subtotal, CGST/SGST/GST/VAT, discount, round-off, delivery/packing fee, grand total, payment mode, UPI/cash tendered, change, header, address, phone, GSTIN, date, or bill number inside "items".
+- Never merge two different items into one entry.
+- If the image is not a receipt or is completely unreadable, return items: [], summary with all 0, and confidence: "low".`,
         },
       ],
       generation_config: {
-        thinking_level: 'minimal',
+        thinking_level: 'low',
       },
       response_format: {
         type: 'text',
@@ -134,26 +153,49 @@ Rules:
                 properties: {
                   productName: {
                     type: 'string',
-                    description: 'Name of a single purchased product.',
+                    description: 'Exact printed name of a single purchased product (keep 500g/1kg/2L; exclude serial numbers and count qty).',
                   },
                   price: {
                     type: 'number',
-                    description: 'Unit price per single item as a positive number.',
+                    description: 'Unit price per single purchased count (0 if unreadable).',
                   },
                   quantity: {
                     type: 'integer',
-                    description: 'Quantity bought for this item (default 1).',
+                    description: 'Integer purchased count (>= 1).',
+                  },
+                  lineTotal: {
+                    type: 'number',
+                    description: 'Printed line total for this row (0 if not separately printed).',
+                  },
+                  uncertain: {
+                    type: 'boolean',
+                    description: 'True if any value in this row is blurry, folded, ambiguous, or missing.',
+                  },
+                  uncertaintyReason: {
+                    type: 'string',
+                    description: 'Short reason why this row is uncertain, or empty string.',
                   },
                 },
-                required: ['productName', 'price', 'quantity'],
+                required: ['productName', 'price', 'quantity', 'lineTotal', 'uncertain', 'uncertaintyReason'],
               },
+            },
+            summary: {
+              type: 'object',
+              description: 'Printed receipt summary numbers (0 if not printed).',
+              properties: {
+                subtotal: { type: 'number' },
+                discount: { type: 'number' },
+                tax: { type: 'number' },
+                grandTotal: { type: 'number' },
+              },
+              required: ['subtotal', 'discount', 'tax', 'grandTotal'],
             },
             confidence: {
               type: 'string',
               description: 'Extraction confidence: high, medium, or low.',
             },
           },
-          required: ['items', 'confidence'],
+          required: ['items', 'summary', 'confidence'],
         },
       },
       store: false,
@@ -182,7 +224,16 @@ Rules:
         productName?: unknown;
         price?: unknown;
         quantity?: unknown;
+        lineTotal?: unknown;
+        uncertain?: unknown;
+        uncertaintyReason?: unknown;
       }>;
+      summary?: {
+        subtotal?: unknown;
+        discount?: unknown;
+        tax?: unknown;
+        grandTotal?: unknown;
+      };
       confidence?: unknown;
     };
     try {
@@ -197,20 +248,57 @@ Rules:
       );
     }
 
+    const toNullablePositive = (val: unknown): number | null => {
+      const n = parseReceiptPrice(val);
+      return n > 0 ? n : null;
+    };
+
+    const summary: ReceiptSummaryTotals = {
+      subtotal: toNullablePositive(data.summary?.subtotal),
+      discount: toNullablePositive(data.summary?.discount),
+      tax: toNullablePositive(data.summary?.tax),
+      grandTotal: toNullablePositive(data.summary?.grandTotal),
+    };
+
     const rawItems = Array.isArray(data.items) ? data.items : [];
-    const items = rawItems
-      .slice(0, 50)
+    const mappedItems: ScannedReceiptItem[] = rawItems
+      .slice(0, 60)
       .map((entry) => {
         const productName = cleanScannedProductName(String(entry?.productName || ''));
-        const price = parseNumericPrice(entry?.price);
+        const price = parseReceiptPrice(entry?.price) || parseNumericPrice(entry?.price);
         const parsedQty = Math.floor(Number(entry?.quantity));
         const quantity =
           Number.isFinite(parsedQty) && parsedQty >= 1
             ? Math.min(9999, parsedQty)
             : 1;
-        return { productName, price, quantity };
+        const parsedLineTotal = parseReceiptPrice(entry?.lineTotal);
+        const uncertain = Boolean(entry?.uncertain);
+        const uncertaintyReason =
+          typeof entry?.uncertaintyReason === 'string' && entry.uncertaintyReason.trim()
+            ? entry.uncertaintyReason.trim().slice(0, 140)
+            : undefined;
+        return {
+          productName,
+          price,
+          quantity,
+          ...(parsedLineTotal > 0 ? { lineTotal: parsedLineTotal } : {}),
+          ...(uncertain ? { uncertain: true, uncertaintyReason } : {}),
+        };
       })
-      .filter((item) => item.productName.length > 0 || item.price > 0);
+      .filter(
+        (item) =>
+          item.productName.length > 0 ||
+          item.price > 0 ||
+          (item.lineTotal !== undefined && item.lineTotal > 0)
+      );
+
+    const { items, validation } = validateReceiptExtraction(mappedItems, summary);
+
+    // Keep raw printed lineTotal (undefined when absent) so the UI distinguishes printed vs computed totals
+    const responseItems = items.map((item, idx) => ({
+      ...item,
+      lineTotal: mappedItems[idx]?.lineTotal,
+    }));
 
     const confidence =
       data.confidence === 'high' ||
@@ -220,8 +308,10 @@ Rules:
         : 'medium';
 
     return NextResponse.json({
-      items,
+      items: responseItems,
       confidence,
+      summary,
+      validation,
     });
   } catch (err: unknown) {
     console.error('Receipt scan API error:', err);

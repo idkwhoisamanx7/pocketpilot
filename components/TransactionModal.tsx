@@ -25,7 +25,13 @@ import {
   type Transaction,
 } from '@/lib/types';
 import { formatCurrency, toISODate } from '@/lib/finance-engine';
-import { cleanScannedProductName, scanReceiptLocally } from '@/lib/receipt-ocr';
+import {
+  cleanScannedProductName,
+  scanReceiptLocally,
+  validateReceiptExtraction,
+  type ReceiptSummaryTotals,
+  type ReceiptValidationReport,
+} from '@/lib/receipt-ocr';
 
 interface TransactionModalProps {
   open: boolean;
@@ -130,8 +136,14 @@ function TransactionModalContent({
       productName: string;
       price: string;
       quantity: string;
+      printedLineTotal?: number;
+      uncertain?: boolean;
+      uncertaintyReason?: string;
     }>
   >([]);
+  const [receiptSummary, setReceiptSummary] = useState<ReceiptSummaryTotals | null>(null);
+  const [scanValidation, setScanValidation] = useState<ReceiptValidationReport | null>(null);
+  const [singleItemUncertainty, setSingleItemUncertainty] = useState<string | null>(null);
   const [savingBatch, setSavingBatch] = useState(false);
   const [receiptPreview, setReceiptPreview] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -147,6 +159,9 @@ function TransactionModalContent({
       setShowScanner(false);
       setQuantity('1');
       setScannedItems([]);
+      setReceiptSummary(null);
+      setScanValidation(null);
+      setSingleItemUncertainty(null);
     }
   };
 
@@ -278,18 +293,44 @@ function TransactionModalContent({
     setScanningLabel('Scanning individual items...');
     setScanStatus({ kind: 'idle' });
     setScannedItems([]);
+    setReceiptSummary(null);
+    setScanValidation(null);
+    setSingleItemUncertainty(null);
 
     const applyExtractedItems = (
       rawItems: Array<{
         productName?: unknown;
         price?: unknown;
         quantity?: unknown;
+        lineTotal?: unknown;
+        uncertain?: unknown;
+        uncertaintyReason?: unknown;
       }>,
       confidenceRaw?: unknown,
-      sourceLabel: 'server' | 'device' = 'server'
+      sourceLabel: 'server' | 'device' = 'server',
+      rawSummary?: ReceiptSummaryTotals | null
     ) => {
-      const parsedItems = rawItems
-        .map((item, idx) => {
+      const normalizedSummary: ReceiptSummaryTotals = {
+        subtotal:
+          rawSummary && Number(rawSummary.subtotal) > 0
+            ? Math.round(Number(rawSummary.subtotal) * 100) / 100
+            : null,
+        discount:
+          rawSummary && Number(rawSummary.discount) > 0
+            ? Math.round(Number(rawSummary.discount) * 100) / 100
+            : null,
+        tax:
+          rawSummary && Number(rawSummary.tax) > 0
+            ? Math.round(Number(rawSummary.tax) * 100) / 100
+            : null,
+        grandTotal:
+          rawSummary && Number(rawSummary.grandTotal) > 0
+            ? Math.round(Number(rawSummary.grandTotal) * 100) / 100
+            : null,
+      };
+
+      const preItems = rawItems
+        .map((item) => {
           const productName =
             typeof item?.productName === 'string'
               ? cleanScannedProductName(item.productName)
@@ -297,20 +338,50 @@ function TransactionModalContent({
           const parsedPrice = Number(item?.price);
           const price =
             Number.isFinite(parsedPrice) && parsedPrice > 0
-              ? String(Math.round(parsedPrice * 100) / 100)
-              : '';
+              ? Math.round(parsedPrice * 100) / 100
+              : 0;
           const parsedQty = Math.floor(Number(item?.quantity));
-          const qty =
-            Number.isFinite(parsedQty) && parsedQty >= 1 ? String(parsedQty) : '1';
+          const quantity =
+            Number.isFinite(parsedQty) && parsedQty >= 1
+              ? Math.min(9999, parsedQty)
+              : 1;
+          const parsedLineTotal = Number(item?.lineTotal);
+          const lineTotal =
+            Number.isFinite(parsedLineTotal) && parsedLineTotal > 0
+              ? Math.round(parsedLineTotal * 100) / 100
+              : undefined;
           return {
-            id: `scan-${Date.now()}-${idx}`,
-            selected: true,
             productName,
             price,
-            quantity: qty,
+            quantity,
+            lineTotal,
+            uncertain: Boolean(item?.uncertain),
+            uncertaintyReason:
+              typeof item?.uncertaintyReason === 'string' && item.uncertaintyReason.trim()
+                ? item.uncertaintyReason.trim()
+                : undefined,
           };
         })
-        .filter((item) => item.productName.length > 0 || item.price.length > 0);
+        .filter((item) => item.productName.length > 0 || item.price > 0 || (item.lineTotal ?? 0) > 0);
+
+      const { items: validatedItems, validation } = validateReceiptExtraction(
+        preItems,
+        normalizedSummary
+      );
+
+      const parsedItems = validatedItems.map((item, idx) => ({
+        id: `scan-${Date.now()}-${idx}`,
+        selected: true,
+        productName: item.productName,
+        price: item.price > 0 ? String(item.price) : '',
+        quantity: String(item.quantity),
+        printedLineTotal: preItems[idx]?.lineTotal,
+        uncertain: item.uncertain,
+        uncertaintyReason: item.uncertaintyReason,
+      }));
+
+      setReceiptSummary(normalizedSummary);
+      setScanValidation(validation);
 
       const confidence =
         confidenceRaw === 'high' ||
@@ -334,6 +405,13 @@ function TransactionModalContent({
         if (only.productName) setTitle(only.productName);
         if (only.price) setAmount(only.price);
         setQuantity(only.quantity);
+        setSingleItemUncertainty(
+          only.uncertain
+            ? only.uncertaintyReason || 'Verify this scanned item before saving.'
+            : validation.status === 'mismatch'
+              ? validation.message
+              : null
+        );
         setScanStatus({
           kind: 'success',
           confidence,
@@ -347,10 +425,14 @@ function TransactionModalContent({
       } else {
         // Multi-item receipt: keep every product and price separate
         setScannedItems(parsedItems);
+        setSingleItemUncertainty(null);
+        const uncertainCount = parsedItems.filter((i) => i.uncertain).length;
         setScanStatus({
           kind: 'success',
           confidence,
-          message: `Found ${parsedItems.length} separate items${sourceLabel === 'device' ? ' on device' : ''}. Review them below and save as separate expenses, or click "Use" for one.`,
+          message: `Found ${parsedItems.length} separate items${sourceLabel === 'device' ? ' on device' : ''}${
+            uncertainCount > 0 ? ` (${uncertainCount} flagged to verify)` : ''
+          }. Review them below and save as separate expenses, or click "Use" for one.`,
         });
       }
       return true;
@@ -394,7 +476,12 @@ function TransactionModalContent({
 
           if (res.ok && data && Array.isArray(data.items)) {
             serverSucceeded = true;
-            applyExtractedItems(data.items, data.confidence, 'server');
+            applyExtractedItems(
+              data.items,
+              data.confidence,
+              'server',
+              data.summary ?? null
+            );
           }
         } catch {
           // Server endpoint unreachable or timed out — fall through to on-device OCR
@@ -406,7 +493,12 @@ function TransactionModalContent({
         const localResult = await scanReceiptLocally(prepared.dataUrl, (label) => {
           setScanningLabel(label);
         });
-        applyExtractedItems(localResult.items, localResult.confidence, 'device');
+        applyExtractedItems(
+          localResult.items,
+          localResult.confidence,
+          'device',
+          localResult.summary ?? null
+        );
       }
     } catch {
       setScanStatus({
@@ -705,6 +797,13 @@ function TransactionModalContent({
                     </div>
                   )}
 
+                  {scanStatus.kind === 'success' && singleItemUncertainty && scannedItems.length === 0 && (
+                    <div className="mt-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300">
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <span>{singleItemUncertainty}</span>
+                    </div>
+                  )}
+
                   {scanStatus.kind === 'error' && (
                     <div className="mt-3 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 flex items-start gap-2 text-xs text-amber-700 dark:text-amber-300">
                       <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
@@ -712,11 +811,33 @@ function TransactionModalContent({
                     </div>
                   )}
 
-                  {scannedItems.length > 0 && (
+                  {scannedItems.length > 0 && (() => {
+                    const selectedItems = scannedItems.filter((i) => i.selected);
+                    const liveSelectedSum =
+                      Math.round(
+                        selectedItems.reduce(
+                          (sum, i) =>
+                            sum +
+                            (Number(i.price) || 0) *
+                              Math.max(1, Math.floor(Number(i.quantity)) || 1),
+                          0
+                        ) * 100
+                      ) / 100;
+                    const expectedSubtotal = scanValidation?.expectedSubtotal ?? null;
+                    const liveDiff =
+                      expectedSubtotal !== null && expectedSubtotal > 0
+                        ? Math.round((liveSelectedSum - expectedSubtotal) * 100) / 100
+                        : null;
+                    const isMatch =
+                      liveDiff !== null &&
+                      expectedSubtotal !== null &&
+                      Math.abs(liveDiff) <= Math.max(1, expectedSubtotal * 0.015);
+
+                    return (
                     <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="font-semibold text-slate-700 dark:text-slate-200">
-                          Separate Items ({scannedItems.filter((i) => i.selected).length}/
+                          Separate Items ({selectedItems.length}/
                           {scannedItems.length} selected)
                         </span>
                         <div className="flex items-center gap-3">
@@ -736,7 +857,11 @@ function TransactionModalContent({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setScannedItems([])}
+                            onClick={() => {
+                              setScannedItems([]);
+                              setReceiptSummary(null);
+                              setScanValidation(null);
+                            }}
                             className="font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white"
                           >
                             Clear
@@ -745,13 +870,26 @@ function TransactionModalContent({
                       </div>
 
                       <div className="space-y-2 max-h-60 overflow-y-auto pr-0.5">
-                        {scannedItems.map((item) => (
+                        {scannedItems.map((item) => {
+                          const rowPrice = Number(item.price) || 0;
+                          const rowQty = Math.max(1, Math.floor(Number(item.quantity)) || 1);
+                          const rowTotal = Math.round(rowPrice * rowQty * 100) / 100;
+                          const hasPrintedMismatch =
+                            typeof item.printedLineTotal === 'number' &&
+                            item.printedLineTotal > 0 &&
+                            rowPrice > 0 &&
+                            Math.abs(rowTotal - item.printedLineTotal) >
+                              Math.max(0.5, item.printedLineTotal * 0.02);
+
+                          return (
                           <div
                             key={item.id}
                             className={`p-2 rounded-lg border space-y-1.5 transition-colors ${
-                              item.selected
-                                ? 'bg-white dark:bg-slate-950/70 border-slate-200 dark:border-slate-700'
-                                : 'bg-slate-100/60 dark:bg-slate-900/40 border-slate-200/60 dark:border-slate-800 opacity-60'
+                              !item.selected
+                                ? 'bg-slate-100/60 dark:bg-slate-900/40 border-slate-200/60 dark:border-slate-800 opacity-60'
+                                : item.uncertain || hasPrintedMismatch
+                                  ? 'bg-amber-50/70 dark:bg-amber-500/10 border-amber-400/70 dark:border-amber-500/50'
+                                  : 'bg-white dark:bg-slate-950/70 border-slate-200 dark:border-slate-700'
                             }`}
                           >
                             <div className="flex items-center gap-2 min-w-0">
@@ -777,7 +915,12 @@ function TransactionModalContent({
                                   setScannedItems((prev) =>
                                     prev.map((row) =>
                                       row.id === item.id
-                                        ? { ...row, productName: e.target.value }
+                                        ? {
+                                            ...row,
+                                            productName: e.target.value,
+                                            uncertain: false,
+                                            uncertaintyReason: undefined,
+                                          }
                                         : row
                                     )
                                   )
@@ -797,9 +940,9 @@ function TransactionModalContent({
                                 Use
                               </button>
                             </div>
-                            <div className="grid grid-cols-2 gap-2 pl-6">
-                              <label className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                                <span className="shrink-0">Price ({sym})</span>
+                            <div className="grid grid-cols-3 gap-2 pl-6 items-center">
+                              <label className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                <span className="shrink-0">Unit ({sym})</span>
                                 <input
                                   type="number"
                                   min="0.01"
@@ -809,17 +952,22 @@ function TransactionModalContent({
                                     setScannedItems((prev) =>
                                       prev.map((row) =>
                                         row.id === item.id
-                                          ? { ...row, price: e.target.value }
+                                          ? {
+                                              ...row,
+                                              price: e.target.value,
+                                              uncertain: false,
+                                              uncertaintyReason: undefined,
+                                            }
                                           : row
                                       )
                                     )
                                   }
                                   placeholder="0"
-                                  aria-label={`Price for ${item.productName || 'item'}`}
-                                  className="w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500"
+                                  aria-label={`Unit price for ${item.productName || 'item'}`}
+                                  className="w-full min-w-0 px-1.5 py-1 text-xs font-mono tabular-nums rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500"
                                 />
                               </label>
-                              <label className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                              <label className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
                                 <span className="shrink-0">Qty</span>
                                 <input
                                   type="number"
@@ -831,57 +979,100 @@ function TransactionModalContent({
                                     setScannedItems((prev) =>
                                       prev.map((row) =>
                                         row.id === item.id
-                                          ? { ...row, quantity: e.target.value }
+                                          ? {
+                                              ...row,
+                                              quantity: e.target.value,
+                                              uncertain: false,
+                                              uncertaintyReason: undefined,
+                                            }
                                           : row
                                       )
                                     )
                                   }
                                   aria-label={`Quantity for ${item.productName || 'item'}`}
-                                  className="w-full min-w-0 px-2 py-1 text-xs text-center font-mono tabular-nums rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500"
+                                  className="w-full min-w-0 px-1.5 py-1 text-xs text-center font-mono tabular-nums rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500"
                                 />
                               </label>
+                              <div className="text-right text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-200 truncate">
+                                <span className="text-slate-400 dark:text-slate-500 mr-1">Total</span>
+                                <strong>{formatCurrency(rowTotal, profile?.currency || 'INR')}</strong>
+                              </div>
                             </div>
+                            {(item.uncertain || hasPrintedMismatch) && (
+                              <div className="pl-6 flex items-start gap-1 text-[10px] text-amber-700 dark:text-amber-300">
+                                <AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
+                                <span>
+                                  {item.uncertaintyReason ||
+                                    `Check math: ${rowQty} × ${rowPrice} = ${rowTotal}, printed ${item.printedLineTotal}`}
+                                  {item.printedLineTotal && hasPrintedMismatch && item.uncertaintyReason
+                                    ? ` (Printed: ${formatCurrency(item.printedLineTotal, profile?.currency || 'INR')})`
+                                    : ''}
+                                </span>
+                              </div>
+                            )}
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
+
+                      {expectedSubtotal !== null && expectedSubtotal > 0 && (
+                        <div
+                          className={`p-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                            isMatch
+                              ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-amber-500/10 border-amber-500/35 text-amber-800 dark:text-amber-300'
+                          }`}
+                        >
+                          <span className="flex items-center gap-1.5 font-medium">
+                            {isMatch ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            {isMatch
+                              ? `Matches receipt subtotal (${formatCurrency(expectedSubtotal, profile?.currency || 'INR')})`
+                              : `Subtotal mismatch: items sum ${formatCurrency(liveSelectedSum, profile?.currency || 'INR')} vs receipt ${formatCurrency(expectedSubtotal, profile?.currency || 'INR')} (${liveDiff && liveDiff > 0 ? '+' : ''}${formatCurrency(liveDiff || 0, profile?.currency || 'INR')})`}
+                          </span>
+                          {(receiptSummary?.discount || receiptSummary?.tax || receiptSummary?.grandTotal) && (
+                            <span className="font-mono tabular-nums opacity-80">
+                              {receiptSummary?.discount
+                                ? `Disc: -${formatCurrency(receiptSummary.discount, profile?.currency || 'INR')} `
+                                : ''}
+                              {receiptSummary?.tax
+                                ? `Tax: ${formatCurrency(receiptSummary.tax, profile?.currency || 'INR')} `
+                                : ''}
+                              {receiptSummary?.grandTotal
+                                ? `Bill: ${formatCurrency(receiptSummary.grandTotal, profile?.currency || 'INR')}`
+                                : ''}
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                         <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                           Selected total:{' '}
                           <strong className="text-slate-900 dark:text-white">
-                            {formatCurrency(
-                              scannedItems
-                                .filter((i) => i.selected)
-                                .reduce(
-                                  (sum, i) =>
-                                    sum +
-                                    (Number(i.price) || 0) *
-                                      Math.max(1, Math.floor(Number(i.quantity)) || 1),
-                                  0
-                                ),
-                              profile?.currency || 'INR'
-                            )}
+                            {formatCurrency(liveSelectedSum, profile?.currency || 'INR')}
                           </strong>
                         </span>
                         <button
                           type="button"
-                          disabled={
-                            savingBatch ||
-                            scannedItems.filter((i) => i.selected).length === 0
-                          }
+                          disabled={savingBatch || selectedItems.length === 0}
                           onClick={() => void handleSaveSeparateItems()}
                           className="px-3.5 py-2 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-semibold transition-colors disabled:opacity-60 whitespace-nowrap"
                         >
                           {savingBatch
                             ? 'Saving...'
-                            : `Save ${scannedItems.filter((i) => i.selected).length} Separate Expenses`}
+                            : `Save ${selectedItems.length} Separate Expenses`}
                         </button>
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         Each item is saved as its own expense using the Date, Category, Payment Method, and Notes below.
                       </p>
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
               )}
 
