@@ -23,13 +23,15 @@ import {
   Menu,
   X,
   Coins,
+  UserRound,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { usePocketPilot } from './PocketPilotProvider';
 import { AuthModal } from './AuthModal';
+import { AdminDetailsModal } from './AdminDetailsModal';
 import { NightStarsBackground } from './NightStarsBackground';
 import type { AppTab } from '@/lib/types';
-import defaultAvatarImg from '@/src/assets/images/student_avatar_default_1797059444802.jpg';
+import { resolveAvatarSource } from '@/lib/animal-avatars';
 
 interface NavItem {
   id: AppTab;
@@ -54,45 +56,6 @@ const MOBILE_PRIMARY_TABS: AppTab[] = [
   'budgets',
   'goals',
 ];
-
-const PAGE_TITLES: Record<AppTab, { title: string; subtitle: string }> = {
-  overview: {
-    title: 'Financial Overview',
-    subtitle: 'Your live pocket money, monthly budget progress, and recent activity',
-  },
-  expenses: {
-    title: 'Expense Management',
-    subtitle: 'Search, filter, scan receipts, and manage daily spending',
-  },
-  income: {
-    title: 'Income & Pocket Money',
-    subtitle: 'Track allowances, family support, scholarships, and side earnings',
-  },
-  budgets: {
-    title: 'Personal Budgets',
-    subtitle: 'Monthly spending limits, category caps, and threshold warnings',
-  },
-  reports: {
-    title: 'Weekly & Monthly Reports',
-    subtitle: 'Interactive charts generated live from your transaction history',
-  },
-  insights: {
-    title: 'AI Insights, Forecast & Health Score',
-    subtitle: 'Personalized money-saving tips, month-end estimates, and habit score',
-  },
-  goals: {
-    title: 'Savings Goals',
-    subtitle: 'Plan milestones and track contributions toward what matters next',
-  },
-  rewards: {
-    title: 'Daily Coin Rewards & Bank Payouts',
-    subtitle: 'Stay under your daily spending target to earn coins and redeem to your bank account',
-  },
-  settings: {
-    title: 'Settings & Profile',
-    subtitle: 'Account details, currency, alert thresholds, theme, and security',
-  },
-};
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -120,9 +83,9 @@ export function AppShell({ children, onOpenAddExpense }: AppShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
-  const pageMeta = PAGE_TITLES[activeTab];
   const isDark = (profile?.theme || 'dark') === 'dark';
 
   const toggleTheme = () => {
@@ -214,6 +177,18 @@ export function AppShell({ children, onOpenAddExpense }: AppShellProps) {
 
           <button
             type="button"
+            onClick={() => setAdminModalOpen(true)}
+            title={collapsed ? 'Admin Details' : undefined}
+            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-teal-600 dark:hover:text-teal-300 hover:bg-teal-500/10 transition-colors ${
+              collapsed ? 'justify-center px-2' : ''
+            }`}
+          >
+            <UserRound className="h-4 w-4 shrink-0" />
+            {!collapsed && <span>Admin Details</span>}
+          </button>
+
+          <button
+            type="button"
             onClick={() => void logout()}
             title={collapsed ? 'Sign Out' : undefined}
             className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/8 transition-colors ${
@@ -240,12 +215,9 @@ export function AppShell({ children, onOpenAddExpense }: AppShellProps) {
               <Menu className="h-5 w-5" />
             </button>
             <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
-                {pageMeta.title}
-              </h1>
-              <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
-                {pageMeta.subtitle}
-              </p>
+              <span className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate block">
+                PocketPilot
+              </span>
             </div>
           </div>
 
@@ -414,28 +386,32 @@ export function AppShell({ children, onOpenAddExpense }: AppShellProps) {
               className="flex items-center gap-2.5 pl-1 pr-2 py-1 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
               aria-label="Open profile and settings"
             >
-              <div className="h-8 w-8 rounded-lg overflow-hidden bg-slate-200 dark:bg-slate-800 shrink-0 relative">
-                {profile?.avatar_url &&
-                (profile.avatar_url.startsWith('data:image/') ||
-                  profile.avatar_url.startsWith(
-                    'https://lh3.googleusercontent.com/'
-                  )) ? (
-                  <Image
-                    src={profile.avatar_url}
-                    alt={profile.full_name}
-                    fill
-                    referrerPolicy="no-referrer"
-                    className="object-cover"
-                  />
-                ) : (
-                  <Image
-                    src={defaultAvatarImg}
-                    alt={profile?.full_name || 'Student Avatar'}
-                    fill
-                    referrerPolicy="no-referrer"
-                    className="object-cover scale-125"
-                  />
-                )}
+              <div className="h-9 w-9 rounded-full overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0 relative ring-1 ring-slate-200 dark:ring-slate-700/80">
+                {(() => {
+                  const avatar = resolveAvatarSource(
+                    profile?.avatar_url,
+                    profile?.id || profile?.email
+                  );
+                  if (avatar.kind === 'url') {
+                    return (
+                      <Image
+                        src={avatar.src}
+                        alt={profile?.full_name || 'Student Avatar'}
+                        fill
+                        referrerPolicy="no-referrer"
+                        className="object-cover"
+                      />
+                    );
+                  }
+                  return (
+                    <Image
+                      src={avatar.option.image}
+                      alt={`${avatar.option.label} avatar for ${profile?.full_name || 'Student'}`}
+                      fill
+                      className={`object-cover ${avatar.option.imgClassName || ''}`}
+                    />
+                  );
+                })()}
               </div>
               <div className="hidden xl:block text-left max-w-[130px]">
                 <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
@@ -555,7 +531,18 @@ export function AppShell({ children, onOpenAddExpense }: AppShellProps) {
                   );
                 })}
               </nav>
-              <div className="p-3 border-t border-slate-200 dark:border-slate-800">
+              <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setAdminModalOpen(true);
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-teal-500/10 hover:text-teal-600 dark:hover:text-teal-300 transition-colors"
+                >
+                  <UserRound className="h-4 w-4" />
+                  <span>Admin Details</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -577,6 +564,10 @@ export function AppShell({ children, onOpenAddExpense }: AppShellProps) {
         open={authModalOpen}
         initialMode="register"
         onClose={() => setAuthModalOpen(false)}
+      />
+      <AdminDetailsModal
+        open={adminModalOpen}
+        onClose={() => setAdminModalOpen(false)}
       />
     </div>
   );

@@ -181,9 +181,11 @@ export function OverviewView({
             {formatCurrency(summary.totalIncome, cur)}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
-            {summary.recordedIncome > 0
-              ? 'From recorded monthly income'
-              : 'Based on monthly allowance setting'}
+            {summary.pocketMoneySource === 'combined'
+              ? `Default allowance + ${formatCurrency(summary.extraIncome, cur)} extra income`
+              : summary.pocketMoneySource === 'recorded'
+                ? 'From recorded monthly income'
+                : 'Based on monthly pocket money setting'}
           </p>
         </div>
 
@@ -593,9 +595,16 @@ export function OverviewView({
                       size="md"
                     />
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                        {tx.title}
-                      </p>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                          {tx.title}
+                        </p>
+                        {(tx.quantity ?? 1) > 1 && (
+                          <span className="text-[11px] font-mono tabular-nums font-semibold text-teal-700 dark:text-teal-300 bg-teal-500/12 px-1.5 py-0.5 rounded-md shrink-0">
+                            ×{tx.quantity}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                         {tx.category} · {tx.transaction_date} · {tx.payment_method}
                       </p>

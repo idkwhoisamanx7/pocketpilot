@@ -44,6 +44,7 @@ import {
   createDemoTransactions,
   DEMO_USER_ID,
 } from '@/lib/demo-data';
+import { getDefaultAnimalAvatarId } from '@/lib/animal-avatars';
 import {
   computeMonthlySummary,
   formatCurrency,
@@ -131,6 +132,9 @@ interface PocketPilotContextValue {
   addTransaction: (
     tx: Omit<Transaction, 'id' | 'user_id' | 'created_at'>
   ) => Promise<void>;
+  addTransactionsBatch: (
+    txs: Array<Omit<Transaction, 'id' | 'user_id' | 'created_at'>>
+  ) => Promise<void>;
   updateTransaction: (
     id: string,
     updates: Partial<Omit<Transaction, 'id' | 'user_id' | 'created_at'>>
@@ -170,25 +174,16 @@ function makeId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function getSafeGooglePhotoUrl(photoURL?: string | null): string | undefined {
-  if (photoURL && photoURL.startsWith('https://lh3.googleusercontent.com/')) {
-    return photoURL;
-  }
-  return undefined;
-}
-
 function buildDefaultProfile(
   uid: string,
   fullName: string,
-  email: string,
-  photoURL?: string | null
+  email: string
 ): UserProfile {
-  const safeAvatar = getSafeGooglePhotoUrl(photoURL);
   return {
     id: uid,
     full_name: fullName || email.split('@')[0] || 'Student',
     email,
-    ...(safeAvatar ? { avatar_url: safeAvatar } : {}),
+    avatar_url: getDefaultAnimalAvatarId(uid || email),
     monthly_income: 0,
     monthly_budget: 0,
     savings_target: 0,
@@ -344,8 +339,7 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
               ...buildDefaultProfile(
                 user.uid,
                 user.displayName || '',
-                user.email || '',
-                user.photoURL
+                user.email || ''
               ),
               ...raw,
               id: user.uid,
@@ -361,8 +355,7 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
             const fresh = buildDefaultProfile(
               user.uid,
               user.displayName || '',
-              user.email || '',
-              user.photoURL
+              user.email || ''
             );
             await setDoc(userRef, fresh);
             setProfile(fresh);
@@ -376,8 +369,7 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
             buildDefaultProfile(
               user.uid,
               user.displayName || '',
-              user.email || '',
-              user.photoURL
+              user.email || ''
             )
           );
         } finally {
@@ -908,6 +900,96 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
             variant: 'danger',
           });
         });
+      }
+    },
+    [
+      evaluateAlertsForExpense,
+      firebaseUser,
+      isDemoMode,
+      profile,
+      pushToast,
+      sortTransactions,
+      transactions,
+    ]
+  );
+
+  const addTransactionsBatch = useCallback(
+    async (txs: Array<Omit<Transaction, 'id' | 'user_id' | 'created_at'>>) => {
+      if (!profile || txs.length === 0) return;
+      const uid = isDemoMode ? DEMO_USER_ID : profile.id;
+      const nowMs = Date.now();
+
+      if (isDemoMode) {
+        const savedItems: Transaction[] = txs.map((tx, idx) => ({
+          id: makeId(`tx${idx}`),
+          ...tx,
+          user_id: uid,
+          created_at: new Date(nowMs + idx).toISOString(),
+        }));
+        const nextList = sortTransactions([...savedItems, ...transactions]);
+        setTransactions(nextList);
+        const total = savedItems.reduce((sum, item) => sum + item.amount, 0);
+        pushToast({
+          title:
+            savedItems.length === 1
+              ? 'Expense Recorded'
+              : `Saved ${savedItems.length} Separate Expenses`,
+          description:
+            savedItems.length === 1
+              ? `${savedItems[0].title} (${formatCurrency(savedItems[0].amount, profile.currency)})`
+              : `Total ${formatCurrency(total, profile.currency)} added as individual items`,
+          variant: 'success',
+        });
+        const latestExpense = savedItems.find((item) => item.type === 'expense');
+        if (latestExpense) {
+          void evaluateAlertsForExpense(latestExpense, nextList, profile);
+        }
+      } else if (firebaseUser) {
+        const entries = txs.map((tx, idx) => {
+          const txRef = doc(collection(db, 'transactions'));
+          const payload: Omit<Transaction, 'id'> = {
+            ...tx,
+            user_id: uid,
+            created_at: new Date(nowMs + idx).toISOString(),
+          };
+          return { txRef, payload, savedTx: { id: txRef.id, ...payload } as Transaction };
+        });
+        const idSet = new Set(entries.map((e) => e.savedTx.id));
+        const nextList = sortTransactions([
+          ...entries.map((e) => e.savedTx),
+          ...transactions.filter((item) => !idSet.has(item.id)),
+        ]);
+        setTransactions(nextList);
+        const total = entries.reduce((sum, e) => sum + e.savedTx.amount, 0);
+        pushToast({
+          title:
+            entries.length === 1
+              ? 'Expense Saved'
+              : `Saved ${entries.length} Separate Expenses`,
+          description:
+            entries.length === 1
+              ? `${entries[0].savedTx.title} (${formatCurrency(entries[0].savedTx.amount, profile.currency)})`
+              : `Total ${formatCurrency(total, profile.currency)} added as individual items`,
+          variant: 'success',
+        });
+        const latestExpense = entries.find((e) => e.savedTx.type === 'expense')?.savedTx;
+        if (latestExpense) {
+          void evaluateAlertsForExpense(latestExpense, nextList, profile);
+        }
+        for (const { txRef, payload } of entries) {
+          void setDoc(txRef, payload).catch((err) => {
+            console.error('Firestore batch transaction write error:', err);
+            setTransactions((prev) => prev.filter((item) => item.id !== txRef.id));
+            setFirestoreError(
+              'Could not save some transactions to Firestore. Ensure Firestore is enabled and rules are published for unisphere-9590b.'
+            );
+            pushToast({
+              title: 'Could Not Sync Transaction',
+              description: `Reverted "${payload.title}" because Firestore rejected the write.`,
+              variant: 'danger',
+            });
+          });
+        }
       }
     },
     [
@@ -1533,6 +1615,7 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
       changePassword,
       updateUserProfile,
       addTransaction,
+      addTransactionsBatch,
       updateTransaction,
       deleteTransaction,
       upsertCategoryBudget,
@@ -1578,6 +1661,7 @@ export function PocketPilotProvider({ children }: { children: React.ReactNode })
       changePassword,
       updateUserProfile,
       addTransaction,
+      addTransactionsBatch,
       updateTransaction,
       deleteTransaction,
       upsertCategoryBudget,

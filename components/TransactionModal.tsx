@@ -9,6 +9,8 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
+  Minus,
+  Plus,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { usePocketPilot } from './PocketPilotProvider';
@@ -22,7 +24,7 @@ import {
   type PaymentMethod,
   type Transaction,
 } from '@/lib/types';
-import { toISODate } from '@/lib/finance-engine';
+import { formatCurrency, toISODate } from '@/lib/finance-engine';
 
 interface TransactionModalProps {
   open: boolean;
@@ -69,14 +71,27 @@ function TransactionModalContent({
   openReceiptScanner: boolean;
   onClose: () => void;
 }) {
-  const { profile, addTransaction, updateTransaction } = usePocketPilot();
+  const { profile, addTransaction, addTransactionsBatch, updateTransaction } =
+    usePocketPilot();
   const [type, setType] = useState<'expense' | 'income'>(
     editingTransaction ? editingTransaction.type : initialType
   );
   const [title, setTitle] = useState(editingTransaction?.title || '');
+  const initialQty =
+    editingTransaction && editingTransaction.type === 'expense'
+      ? Math.max(1, Math.floor(editingTransaction.quantity || 1))
+      : 1;
+  const initialUnitPrice =
+    editingTransaction && editingTransaction.type === 'expense'
+      ? editingTransaction.unit_price ??
+        (initialQty > 1
+          ? Math.round((editingTransaction.amount / initialQty) * 100) / 100
+          : editingTransaction.amount)
+      : editingTransaction?.amount;
   const [amount, setAmount] = useState(
-    editingTransaction ? String(editingTransaction.amount) : ''
+    editingTransaction ? String(initialUnitPrice ?? editingTransaction.amount) : ''
   );
+  const [quantity, setQuantity] = useState(String(initialQty));
   const [category, setCategory] = useState<ExpenseCategory | IncomeCategory>(
     editingTransaction
       ? editingTransaction.category
@@ -106,6 +121,16 @@ function TransactionModalContent({
     message?: string;
     confidence?: string;
   }>({ kind: 'idle' });
+  const [scannedItems, setScannedItems] = useState<
+    Array<{
+      id: string;
+      selected: boolean;
+      productName: string;
+      price: string;
+      quantity: string;
+    }>
+  >([]);
+  const [savingBatch, setSavingBatch] = useState(false);
   const [receiptPreview, setReceiptPreview] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -118,11 +143,84 @@ function TransactionModalContent({
     );
     if (nextType === 'income') {
       setShowScanner(false);
+      setQuantity('1');
+      setScannedItems([]);
     }
+  };
+
+  const prepareReceiptImage = (
+    file: File
+  ): Promise<{ dataUrl: string; base64: string; mimeType: 'image/jpeg' | 'image/png' | 'image/webp' }> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read the selected image file.'));
+      reader.onload = () => {
+        const originalDataUrl = String(reader.result || '');
+        const fallbackMime = file.type as 'image/jpeg' | 'image/png' | 'image/webp';
+        const fallbackBase64 = originalDataUrl.split(',')[1] || '';
+
+        // Resize/compress large photos so mobile receipts stay well under server payload limits
+        const img = new window.Image();
+        img.onerror = () => {
+          resolve({
+            dataUrl: originalDataUrl,
+            base64: fallbackBase64,
+            mimeType: fallbackMime,
+          });
+        };
+        img.onload = () => {
+          try {
+            const maxDim = 1400;
+            const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+            const shouldCompress = scale < 1 || file.size > 1_200_000;
+
+            if (!shouldCompress) {
+              resolve({
+                dataUrl: originalDataUrl,
+                base64: fallbackBase64,
+                mimeType: fallbackMime,
+              });
+              return;
+            }
+
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve({
+                dataUrl: originalDataUrl,
+                base64: fallbackBase64,
+                mimeType: fallbackMime,
+              });
+              return;
+            }
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.82);
+            const compressedBase64 = compressedDataUrl.split(',')[1] || '';
+            resolve({
+              dataUrl: compressedDataUrl,
+              base64: compressedBase64,
+              mimeType: 'image/jpeg',
+            });
+          } catch {
+            resolve({
+              dataUrl: originalDataUrl,
+              base64: fallbackBase64,
+              mimeType: fallbackMime,
+            });
+          }
+        };
+        img.src = originalDataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
   };
 
   const handleReceiptUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset input value so re-uploading the same photo triggers onChange
+    e.target.value = '';
     if (!file) return;
 
     const allowed = ['image/jpeg', 'image/png', 'image/webp'];
@@ -133,66 +231,184 @@ function TransactionModalContent({
       });
       return;
     }
-    if (file.size > 5.5 * 1024 * 1024) {
+    if (file.size > 10 * 1024 * 1024) {
       setScanStatus({
         kind: 'error',
-        message: 'Receipt image must be under 5.5 MB.',
+        message: 'Receipt image must be under 10 MB.',
       });
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const dataUrl = String(reader.result || '');
-      setReceiptPreview(dataUrl);
-      const base64 = dataUrl.split(',')[1];
-      if (!base64) return;
-
-      setScanning(true);
-      setScanStatus({ kind: 'idle' });
-      try {
-        const res = await fetch('/api/ai/scan-receipt', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ imageBase64: base64, mimeType: file.type }),
+    setScanning(true);
+    setScanStatus({ kind: 'idle' });
+    setScannedItems([]);
+    try {
+      const prepared = await prepareReceiptImage(file);
+      setReceiptPreview(prepared.dataUrl);
+      if (!prepared.base64) {
+        setScanStatus({
+          kind: 'error',
+          message: 'Could not read image data. Please enter product name and price manually.',
         });
-        const data = await res.json();
+        return;
+      }
 
-        if (!res.ok) {
+      const res = await fetch('/api/ai/scan-receipt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: prepared.base64,
+          mimeType: prepared.mimeType,
+        }),
+      });
+
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json') ? await res.json() : null;
+
+      if (!res.ok) {
+        if (res.status === 404) {
           setScanStatus({
             kind: 'error',
             message:
-              data.error ||
-              'Automatic extraction unavailable — enter receipt fields manually below.',
+              'Automatic scanning requires the live server endpoint. Please type the product name and price manually below.',
           });
           return;
         }
-
-        if (data.merchant) setTitle(data.merchant);
-        if (data.amount && data.amount > 0) setAmount(String(data.amount));
-        if (data.date) setDate(data.date);
-        if (data.category) setCategory(data.category as ExpenseCategory);
-        if (data.notes) setDescription(data.notes);
-
-        setScanStatus({
-          kind: 'success',
-          confidence: data.confidence || 'medium',
-          message:
-            data.amount > 0
-              ? 'Receipt extracted. Please review every field below before saving.'
-              : 'Receipt scanned, but total amount was unclear. Confirm details manually.',
-        });
-      } catch {
         setScanStatus({
           kind: 'error',
           message:
-            'Could not reach receipt scanner. Please confirm the details manually below.',
+            data?.error ||
+            'Automatic extraction unavailable — enter the product name and price manually below.',
         });
-      } finally {
-        setScanning(false);
+        return;
       }
-    };
-    reader.readAsDataURL(file);
+
+      const rawItems: Array<{
+        productName?: unknown;
+        price?: unknown;
+        quantity?: unknown;
+      }> = Array.isArray(data?.items) ? data.items : [];
+
+      const parsedItems = rawItems
+        .map((item, idx) => {
+          const productName =
+            typeof item?.productName === 'string' ? item.productName.trim() : '';
+          const parsedPrice = Number(item?.price);
+          const price =
+            Number.isFinite(parsedPrice) && parsedPrice > 0
+              ? String(Math.round(parsedPrice * 100) / 100)
+              : '';
+          const parsedQty = Math.floor(Number(item?.quantity));
+          const qty =
+            Number.isFinite(parsedQty) && parsedQty >= 1 ? String(parsedQty) : '1';
+          return {
+            id: `scan-${Date.now()}-${idx}`,
+            selected: true,
+            productName,
+            price,
+            quantity: qty,
+          };
+        })
+        .filter((item) => item.productName.length > 0 || item.price.length > 0);
+
+      if (parsedItems.length === 0) {
+        setScanStatus({
+          kind: 'error',
+          message:
+            'Could not read individual items clearly from this receipt. Please enter them manually below.',
+        });
+      } else if (parsedItems.length === 1) {
+        // Single item receipt: fill the form directly
+        const only = parsedItems[0];
+        if (only.productName) setTitle(only.productName);
+        if (only.price) setAmount(only.price);
+        setQuantity(only.quantity);
+        setScanStatus({
+          kind: 'success',
+          confidence: data?.confidence || 'medium',
+          message:
+            only.productName && only.price
+              ? 'Scanned 1 item into the form below. You can edit it before saving.'
+              : only.productName
+                ? 'Found product name, but price was unclear. Enter the price manually below.'
+                : 'Found price, but product name was unclear. Enter the product name manually below.',
+        });
+      } else {
+        // Multi-item receipt: keep every product and price separate
+        setScannedItems(parsedItems);
+        setScanStatus({
+          kind: 'success',
+          confidence: data?.confidence || 'medium',
+          message: `Found ${parsedItems.length} separate items. Review them below and save them as separate expenses, or click "Use" to fill one into the form.`,
+        });
+      }
+    } catch {
+      setScanStatus({
+        kind: 'error',
+        message:
+          'Could not reach the receipt scanner. Please enter the product name and price manually below.',
+      });
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleSaveSeparateItems = async () => {
+    setFormError(null);
+    const chosen = scannedItems.filter((item) => item.selected);
+    if (chosen.length === 0) {
+      setFormError('Select at least one scanned item to save.');
+      return;
+    }
+    for (const item of chosen) {
+      const name = item.productName.trim();
+      const unitPrice = Number(item.price);
+      const qty = Math.floor(Number(item.quantity));
+      if (name.length < 2) {
+        setFormError('Every selected item needs a product name (at least 2 characters).');
+        return;
+      }
+      if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
+        setFormError(`Enter a valid price for "${name}".`);
+        return;
+      }
+      if (!Number.isFinite(qty) || qty < 1 || qty > 9999) {
+        setFormError(`Enter a valid quantity (1+) for "${name}".`);
+        return;
+      }
+    }
+    if (!date) {
+      setFormError('Please select a transaction date.');
+      return;
+    }
+
+    setSavingBatch(true);
+    try {
+      const batchPayloads = chosen.map((item) => {
+        const unitPrice = Math.round(Number(item.price) * 100) / 100;
+        const qty = Math.floor(Number(item.quantity));
+        const totalAmount = Math.round(unitPrice * qty * 100) / 100;
+        return {
+          title: item.productName.trim(),
+          amount: totalAmount,
+          quantity: qty,
+          unit_price: unitPrice,
+          type: 'expense' as const,
+          category,
+          payment_method: paymentMethod,
+          description: description.trim(),
+          transaction_date: date,
+        };
+      });
+      await addTransactionsBatch(batchPayloads);
+      onClose();
+    } catch (err: unknown) {
+      setFormError(
+        err instanceof Error ? err.message : 'Failed to save scanned items.'
+      );
+    } finally {
+      setSavingBatch(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -201,13 +417,21 @@ function TransactionModalContent({
 
     const trimmedTitle = title.trim();
     const numericAmount = Number(amount);
+    const parsedQty = type === 'expense' ? Math.floor(Number(quantity)) : 1;
 
     if (trimmedTitle.length < 2) {
       setFormError('Please enter a short descriptive title.');
       return;
     }
     if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
-      setFormError('Please enter a valid amount greater than 0.');
+      setFormError('Please enter a valid price greater than 0.');
+      return;
+    }
+    if (
+      type === 'expense' &&
+      (!Number.isFinite(parsedQty) || parsedQty < 1 || parsedQty > 9999)
+    ) {
+      setFormError('Please enter a valid quantity (1 or more).');
       return;
     }
     if (!date) {
@@ -217,9 +441,18 @@ function TransactionModalContent({
 
     setSubmitting(true);
     try {
+      const unitPrice = Math.round(numericAmount * 100) / 100;
+      const totalAmount =
+        type === 'expense'
+          ? Math.round(unitPrice * parsedQty * 100) / 100
+          : unitPrice;
+
       const payload = {
         title: trimmedTitle,
-        amount: Math.round(numericAmount * 100) / 100,
+        amount: totalAmount,
+        ...(type === 'expense'
+          ? { quantity: parsedQty, unit_price: unitPrice }
+          : {}),
         type,
         category,
         payment_method: paymentMethod,
@@ -340,7 +573,7 @@ function TransactionModalContent({
                         Upload Receipt Photo
                       </p>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        Extracts merchant, total, date, and suggested category for your review.
+                        Separates each product, price, and quantity so items are never merged together.
                       </p>
                     </div>
                     <button
@@ -383,8 +616,10 @@ function TransactionModalContent({
                       </div>
                       <div className="text-xs text-slate-600 dark:text-slate-300">
                         {scanning
-                          ? 'Analyzing receipt image with OCR...'
-                          : 'Receipt attached for review.'}
+                          ? 'Scanning individual items...'
+                          : scannedItems.length > 0
+                            ? `${scannedItems.length} items detected — kept separate below.`
+                            : 'Receipt attached — review product name and price below.'}
                       </div>
                     </div>
                   )}
@@ -407,6 +642,176 @@ function TransactionModalContent({
                     <div className="mt-3 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 flex items-start gap-2 text-xs text-amber-700 dark:text-amber-300">
                       <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
                       <span>{scanStatus.message}</span>
+                    </div>
+                  )}
+
+                  {scannedItems.length > 0 && (
+                    <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          Separate Items ({scannedItems.filter((i) => i.selected).length}/
+                          {scannedItems.length} selected)
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const allSelected = scannedItems.every((i) => i.selected);
+                              setScannedItems((prev) =>
+                                prev.map((i) => ({ ...i, selected: !allSelected }))
+                              );
+                            }}
+                            className="font-medium text-teal-600 dark:text-teal-400 hover:underline"
+                          >
+                            {scannedItems.every((i) => i.selected)
+                              ? 'Unselect all'
+                              : 'Select all'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setScannedItems([])}
+                            className="font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-12 gap-1.5 px-1 text-[10px] font-medium uppercase tracking-wide text-slate-400">
+                        <span className="col-span-6 pl-6">Product</span>
+                        <span className="col-span-3">Price ({sym})</span>
+                        <span className="col-span-1 text-center">Qty</span>
+                        <span className="col-span-2 text-right">Action</span>
+                      </div>
+
+                      <div className="space-y-2 max-h-52 overflow-y-auto pr-0.5">
+                        {scannedItems.map((item) => (
+                          <div
+                            key={item.id}
+                            className={`grid grid-cols-12 gap-1.5 items-center p-1.5 rounded-lg border transition-colors ${
+                              item.selected
+                                ? 'bg-white dark:bg-slate-950/70 border-slate-200 dark:border-slate-700'
+                                : 'bg-slate-100/60 dark:bg-slate-900/40 border-slate-200/60 dark:border-slate-800 opacity-60'
+                            }`}
+                          >
+                            <div className="col-span-6 flex items-center gap-1.5 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={item.selected}
+                                onChange={(e) =>
+                                  setScannedItems((prev) =>
+                                    prev.map((row) =>
+                                      row.id === item.id
+                                        ? { ...row, selected: e.target.checked }
+                                        : row
+                                    )
+                                  )
+                                }
+                                aria-label={`Select ${item.productName || 'item'}`}
+                                className="h-3.5 w-3.5 rounded text-teal-500 focus:ring-teal-500 shrink-0"
+                              />
+                              <input
+                                type="text"
+                                value={item.productName}
+                                onChange={(e) =>
+                                  setScannedItems((prev) =>
+                                    prev.map((row) =>
+                                      row.id === item.id
+                                        ? { ...row, productName: e.target.value }
+                                        : row
+                                    )
+                                  )
+                                }
+                                placeholder="Product name"
+                                className="w-full min-w-0 px-2 py-1 text-xs rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500"
+                              />
+                            </div>
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="any"
+                              value={item.price}
+                              onChange={(e) =>
+                                setScannedItems((prev) =>
+                                  prev.map((row) =>
+                                    row.id === item.id
+                                      ? { ...row, price: e.target.value }
+                                      : row
+                                  )
+                                )
+                              }
+                              placeholder="0"
+                              aria-label={`Price for ${item.productName || 'item'}`}
+                              className="col-span-3 w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500"
+                            />
+                            <input
+                              type="number"
+                              min="1"
+                              max="9999"
+                              step="1"
+                              value={item.quantity}
+                              onChange={(e) =>
+                                setScannedItems((prev) =>
+                                  prev.map((row) =>
+                                    row.id === item.id
+                                      ? { ...row, quantity: e.target.value }
+                                      : row
+                                  )
+                                )
+                              }
+                              aria-label={`Quantity for ${item.productName || 'item'}`}
+                              className="col-span-1 w-full min-w-0 px-1 py-1 text-xs text-center font-mono tabular-nums rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTitle(item.productName);
+                                setAmount(item.price);
+                                setQuantity(item.quantity || '1');
+                              }}
+                              className="col-span-2 text-right pr-1 text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline whitespace-nowrap"
+                            >
+                              Use
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          Selected total:{' '}
+                          <strong className="text-slate-900 dark:text-white">
+                            {formatCurrency(
+                              scannedItems
+                                .filter((i) => i.selected)
+                                .reduce(
+                                  (sum, i) =>
+                                    sum +
+                                    (Number(i.price) || 0) *
+                                      Math.max(1, Math.floor(Number(i.quantity)) || 1),
+                                  0
+                                ),
+                              profile?.currency || 'INR'
+                            )}
+                          </strong>
+                        </span>
+                        <button
+                          type="button"
+                          disabled={
+                            savingBatch ||
+                            scannedItems.filter((i) => i.selected).length === 0
+                          }
+                          onClick={() => void handleSaveSeparateItems()}
+                          className="px-3.5 py-2 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-semibold transition-colors disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {savingBatch
+                            ? 'Saving...'
+                            : `Save ${scannedItems.filter((i) => i.selected).length} Separate Expenses`}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Each item is saved as its own expense using the Date, Category, Payment Method, and Notes below.
+                      </p>
                     </div>
                   )}
                 </div>
@@ -438,10 +843,16 @@ function TransactionModalContent({
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
+                <div
+                  className={
+                    type === 'expense'
+                      ? 'grid grid-cols-2 sm:grid-cols-12 gap-3'
+                      : 'grid grid-cols-2 gap-3'
+                  }
+                >
+                  <div className={type === 'expense' ? 'sm:col-span-4' : ''}>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                      Amount ({sym})
+                      Price ({sym})
                     </label>
                     <input
                       type="number"
@@ -455,7 +866,60 @@ function TransactionModalContent({
                     />
                   </div>
 
-                  <div>
+                  {type === 'expense' && (
+                    <div className="sm:col-span-3">
+                      <label
+                        htmlFor="expense-quantity-input"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        Quantity
+                      </label>
+                      <div className="flex items-center rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 overflow-hidden focus-within:ring-2 focus-within:ring-teal-500/50">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setQuantity((prev) =>
+                              String(Math.max(1, (Math.floor(Number(prev)) || 1) - 1))
+                            )
+                          }
+                          aria-label="Decrease quantity"
+                          className="h-10 w-8 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
+                        >
+                          <Minus className="h-3.5 w-3.5" />
+                        </button>
+                        <input
+                          id="expense-quantity-input"
+                          type="number"
+                          min="1"
+                          max="9999"
+                          step="1"
+                          value={quantity}
+                          onChange={(e) => setQuantity(e.target.value)}
+                          onBlur={() =>
+                            setQuantity((prev) =>
+                              String(Math.max(1, Math.min(9999, Math.floor(Number(prev)) || 1)))
+                            )
+                          }
+                          className="w-full min-w-0 py-2.5 text-center text-sm font-mono tabular-nums bg-transparent text-slate-900 dark:text-white focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          required
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setQuantity((prev) =>
+                              String(Math.min(9999, (Math.floor(Number(prev)) || 1) + 1))
+                            )
+                          }
+                          aria-label="Increase quantity"
+                          className="h-10 w-8 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className={type === 'expense' ? 'col-span-2 sm:col-span-5' : ''}>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                       Date
                     </label>
@@ -468,6 +932,26 @@ function TransactionModalContent({
                     />
                   </div>
                 </div>
+
+                {type === 'expense' &&
+                  (Math.floor(Number(quantity)) || 1) > 1 &&
+                  Number(amount) > 0 && (
+                    <div className="-mt-2 px-3 py-2 rounded-xl bg-teal-500/10 border border-teal-500/20 flex items-center justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+                        {Math.floor(Number(quantity))} ×{' '}
+                        {formatCurrency(Number(amount), profile?.currency || 'INR')}
+                      </span>
+                      <span className="font-semibold text-teal-700 dark:text-teal-300 font-mono tabular-nums">
+                        Total:{' '}
+                        {formatCurrency(
+                          Math.round(
+                            Number(amount) * Math.floor(Number(quantity)) * 100
+                          ) / 100,
+                          profile?.currency || 'INR'
+                        )}
+                      </span>
+                    </div>
+                  )}
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>

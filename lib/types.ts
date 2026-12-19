@@ -54,6 +54,8 @@ export interface Transaction {
   user_id: string;
   title: string;
   amount: number;
+  quantity?: number;
+  unit_price?: number;
   type: 'expense' | 'income';
   category: ExpenseCategory | IncomeCategory;
   payment_method: PaymentMethod;

@@ -16,3 +16,4 @@ export function getGeminiClient(): GoogleGenAI | null {
 }
 
 export const GEMINI_FAST_MODEL = 'gemini-4-hydrogen';
+export const GEMINI_RECEIPT_MODEL = 'gemini-helium';

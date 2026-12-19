@@ -281,9 +281,16 @@ export function ExpensesView({
                       <div className="flex items-center gap-3 min-w-0">
                         <CategoryIcon category={tx.category} size="sm" />
                         <div className="min-w-0">
-                          <p className="text-sm font-semibold text-slate-900 dark:text-white truncate max-w-[200px] sm:max-w-[280px]">
-                            {tx.title}
-                          </p>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <p className="text-sm font-semibold text-slate-900 dark:text-white truncate max-w-[180px] sm:max-w-[240px]">
+                              {tx.title}
+                            </p>
+                            {(tx.quantity ?? 1) > 1 && (
+                              <span className="text-[11px] font-mono tabular-nums font-semibold text-teal-700 dark:text-teal-300 bg-teal-500/12 px-1.5 py-0.5 rounded-md shrink-0">
+                                ×{tx.quantity}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                             {tx.category}
                             <span className="sm:hidden">
@@ -300,8 +307,19 @@ export function ExpensesView({
                     <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300 hidden md:table-cell whitespace-nowrap">
                       {tx.payment_method}
                     </td>
-                    <td className="py-3 px-4 text-right text-sm font-mono tabular-nums font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                      -{formatCurrency(tx.amount, cur)}
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <p className="text-sm font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                        -{formatCurrency(tx.amount, cur)}
+                      </p>
+                      {(tx.quantity ?? 1) > 1 && (
+                        <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          {tx.quantity} ×{' '}
+                          {formatCurrency(
+                            tx.unit_price ?? tx.amount / (tx.quantity || 1),
+                            cur
+                          )}
+                        </p>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
@@ -377,11 +395,37 @@ export function ExpensesView({
 
               <div className="py-4 space-y-3 text-sm">
                 <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-slate-400">Amount</span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {(detailTx.quantity ?? 1) > 1 ? 'Total Amount' : 'Amount'}
+                  </span>
                   <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
                     {formatCurrency(detailTx.amount, cur)}
                   </span>
                 </div>
+                {(detailTx.quantity ?? 1) > 1 && (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        Quantity
+                      </span>
+                      <span className="font-mono tabular-nums text-slate-900 dark:text-slate-200">
+                        {detailTx.quantity}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        Price per item
+                      </span>
+                      <span className="font-mono tabular-nums text-slate-900 dark:text-slate-200">
+                        {formatCurrency(
+                          detailTx.unit_price ??
+                            detailTx.amount / (detailTx.quantity || 1),
+                          cur
+                        )}
+                      </span>
+                    </div>
+                  </>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-500 dark:text-slate-400">Date</span>
                   <span className="font-mono tabular-nums text-slate-900 dark:text-slate-200">

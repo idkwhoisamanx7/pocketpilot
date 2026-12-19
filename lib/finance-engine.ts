@@ -72,6 +72,8 @@ export function filterTransactionsByMonth(
 export interface MonthlyDashboardSummary {
   totalIncome: number;
   recordedIncome: number;
+  extraIncome: number;
+  pocketMoneySource: 'setting' | 'combined' | 'recorded';
   totalExpenses: number;
   remainingBalance: number;
   monthlySavings: number;
@@ -116,9 +118,29 @@ export function computeMonthlySummary(
   const expenses = currentMonthTx.filter((t) => t.type === 'expense');
   const incomes = currentMonthTx.filter((t) => t.type === 'income');
 
+  const now = new Date();
+  const isCurrentMonth =
+    year === now.getFullYear() && month === now.getMonth();
+
   const recordedIncome = incomes.reduce((sum, t) => sum + t.amount, 0);
-  const totalIncome =
-    recordedIncome > 0 ? recordedIncome : profile.monthly_income || 0;
+  const extraIncome = incomes
+    .filter((t) => t.category !== 'Monthly Pocket Money')
+    .reduce((sum, t) => sum + t.amount, 0);
+  const defaultPocketMoney = profile.monthly_income || 0;
+
+  let totalIncome: number;
+  let pocketMoneySource: MonthlyDashboardSummary['pocketMoneySource'];
+  if (isCurrentMonth && defaultPocketMoney > 0) {
+    totalIncome = defaultPocketMoney + extraIncome;
+    pocketMoneySource = extraIncome > 0 ? 'combined' : 'setting';
+  } else if (recordedIncome > 0) {
+    totalIncome = recordedIncome;
+    pocketMoneySource = 'recorded';
+  } else {
+    totalIncome = defaultPocketMoney;
+    pocketMoneySource = 'setting';
+  }
+
   const totalExpenses = expenses.reduce((sum, t) => sum + t.amount, 0);
   const remainingBalance = totalIncome - totalExpenses;
   const monthlySavings = Math.max(0, totalIncome - totalExpenses);
@@ -166,10 +188,8 @@ export function computeMonthlySummary(
     .sort((a, b) => b.amount - a.amount);
 
   const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const isCurrentMonth =
-    year === new Date().getFullYear() && month === new Date().getMonth();
   const maxDay = isCurrentMonth
-    ? Math.min(daysInMonth, new Date().getDate())
+    ? Math.min(daysInMonth, now.getDate())
     : daysInMonth;
 
   const dailyMap = new Map<string, number>();
@@ -197,6 +217,8 @@ export function computeMonthlySummary(
   return {
     totalIncome,
     recordedIncome,
+    extraIncome,
+    pocketMoneySource,
     totalExpenses,
     remainingBalance,
     monthlySavings,
@@ -321,16 +343,19 @@ export function computeMultiMonthTrends(
     const expenses = monthTx
       .filter((t) => t.type === 'expense')
       .reduce((s, t) => s + t.amount, 0);
-    const recordedInc = monthTx
-      .filter((t) => t.type === 'income')
+    const monthIncomes = monthTx.filter((t) => t.type === 'income');
+    const recordedInc = monthIncomes.reduce((s, t) => s + t.amount, 0);
+    const extraInc = monthIncomes
+      .filter((t) => t.category !== 'Monthly Pocket Money')
       .reduce((s, t) => s + t.amount, 0);
+    const defaultPocketMoney = profile.monthly_income || 0;
     const income =
-      recordedInc > 0
-        ? recordedInc
-        : i === 0
-          ? profile.monthly_income
-          : expenses > 0
-            ? profile.monthly_income
+      i === 0 && defaultPocketMoney > 0
+        ? defaultPocketMoney + extraInc
+        : recordedInc > 0
+          ? recordedInc
+          : i === 0 || expenses > 0
+            ? defaultPocketMoney
             : 0;
     result.push({
       monthKey: key,

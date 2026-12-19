@@ -15,7 +15,10 @@ import {
 } from 'lucide-react';
 import { usePocketPilot } from '../PocketPilotProvider';
 import { CURRENCY_CONFIG, type CurrencyCode } from '@/lib/types';
-import defaultAvatarImg from '@/src/assets/images/student_avatar_default_1797059444802.jpg';
+import {
+  ANIMAL_AVATARS,
+  resolveAvatarSource,
+} from '@/lib/animal-avatars';
 
 export function SettingsView() {
   const {
@@ -147,28 +150,32 @@ export function SettingsView() {
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-4">
-            <div className="h-16 w-16 rounded-2xl overflow-hidden bg-slate-200 dark:bg-slate-800 relative shrink-0">
-              {profile.avatar_url &&
-              (profile.avatar_url.startsWith('data:image/') ||
-                profile.avatar_url.startsWith(
-                  'https://lh3.googleusercontent.com/'
-                )) ? (
-                <Image
-                  src={profile.avatar_url}
-                  alt={profile.full_name}
-                  fill
-                  referrerPolicy="no-referrer"
-                  className="object-cover"
-                />
-              ) : (
-                <Image
-                  src={defaultAvatarImg}
-                  alt={profile.full_name}
-                  fill
-                  referrerPolicy="no-referrer"
-                  className="object-cover scale-125"
-                />
-              )}
+            <div className="h-16 w-16 rounded-full overflow-hidden bg-slate-100 dark:bg-slate-800 relative shrink-0 border-2 border-slate-200 dark:border-slate-700">
+              {(() => {
+                const avatar = resolveAvatarSource(
+                  profile.avatar_url,
+                  profile.id || profile.email
+                );
+                if (avatar.kind === 'url') {
+                  return (
+                    <Image
+                      src={avatar.src}
+                      alt={profile.full_name}
+                      fill
+                      referrerPolicy="no-referrer"
+                      className="object-cover"
+                    />
+                  );
+                }
+                return (
+                  <Image
+                    src={avatar.option.image}
+                    alt={`${avatar.option.label} avatar`}
+                    fill
+                    className={`object-cover ${avatar.option.imgClassName || ''}`}
+                  />
+                );
+              })()}
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
@@ -178,7 +185,7 @@ export function SettingsView() {
                 {profile.email}
                 {isDemoMode && ' · Demo Account'}
               </p>
-              <div className="mt-2 flex items-center gap-2">
+              <div className="mt-2 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => avatarInputRef.current?.click()}
@@ -187,6 +194,37 @@ export function SettingsView() {
                   <Upload className="h-3 w-3" />
                   Change Photo
                 </button>
+                <div className="flex items-center gap-1.5">
+                  {ANIMAL_AVATARS.map((opt) => {
+                    const current = resolveAvatarSource(
+                      profile.avatar_url,
+                      profile.id || profile.email
+                    );
+                    const isActive =
+                      current.kind === 'animal' && current.option.id === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => void updateUserProfile({ avatar_url: opt.id })}
+                        title={`Use ${opt.label} avatar`}
+                        aria-label={`Choose ${opt.label} avatar`}
+                        className={`relative h-8 w-8 rounded-full overflow-hidden border transition-all ${
+                          isActive
+                            ? 'border-teal-500 ring-2 ring-teal-500/45 scale-105'
+                            : 'border-slate-200 dark:border-slate-700 opacity-80 hover:opacity-100 hover:scale-105'
+                        }`}
+                      >
+                        <Image
+                          src={opt.image}
+                          alt={`${opt.label} avatar`}
+                          fill
+                          className={`object-cover ${opt.imgClassName || ''}`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
                 <input
                   ref={avatarInputRef}
                   type="file"
@@ -249,6 +287,9 @@ export function SettingsView() {
               onChange={(e) => setMonthlyIncome(e.target.value)}
               className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
             />
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+              Updates this month&apos;s dashboard balance; extra income is added on top.
+            </p>
           </div>
 
           <div>

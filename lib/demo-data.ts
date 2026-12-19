@@ -31,7 +31,7 @@ export function createDemoProfile(): UserProfile {
     id: DEMO_USER_ID,
     full_name: 'Ananya Sharma',
     email: 'ananya.demo@pocketpilot.app',
-    monthly_income: 12000,
+    monthly_income: 9500,
     monthly_budget: 8500,
     savings_target: 3500,
     currency: 'INR',

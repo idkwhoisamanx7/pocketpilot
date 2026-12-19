@@ -14,7 +14,7 @@ export function OnboardingModal() {
   );
   const [monthlyIncome, setMonthlyIncome] = useState('10000');
   const [monthlyBudget, setMonthlyBudget] = useState('7500');
-  const [savingsTarget, setSavingsTarget] = useState('2500');
+  const [savingsTarget, setSavingsTarget] = useState('0');
   const [dailyLimit, setDailyLimit] = useState('500');
   const [logInitialIncome, setLogInitialIncome] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -150,16 +150,17 @@ export function OnboardingModal() {
             <div>
               <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                 <PiggyBank className="h-3.5 w-3.5 text-emerald-500" />
-                Monthly Savings Target ({sym})
+                Monthly Savings Target ({sym}){' '}
+                <span className="text-slate-400 font-normal">(Optional)</span>
               </label>
               <input
                 type="number"
                 min="0"
                 step="any"
+                placeholder="0"
                 value={savingsTarget}
                 onChange={(e) => setSavingsTarget(e.target.value)}
                 className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500/50"
-                required
               />
             </div>
 
