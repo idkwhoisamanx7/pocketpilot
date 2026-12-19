@@ -4,6 +4,7 @@ import React, { useEffect } from 'react';
 import Image from 'next/image';
 import { X, ExternalLink } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import adminPortrait from '@/src/assets/images/admin_e5f2d2b8.webp';
 
 interface AdminDetailsModalProps {
   open: boolean;
@@ -87,11 +88,13 @@ export function AdminDetailsModal({ open, onClose }: AdminDetailsModalProps) {
               >
                 <div className="relative h-24 w-24 rounded-full overflow-hidden bg-slate-200 dark:bg-slate-800 border-2 border-white/80 dark:border-slate-900/80">
                   <Image
-                    src="/assets/aistudio/admin_e5f2d2b8.webp"
+                    src={adminPortrait}
                     alt="Aman Kumar Dubey"
-                    fill
-                    referrerPolicy="no-referrer"
-                    className="object-cover object-top"
+                    width={96}
+                    height={96}
+                    priority
+                    unoptimized
+                    className="h-full w-full object-cover object-top"
                   />
                 </div>
               </motion.div>

@@ -148,37 +148,50 @@ function TransactionModalContent({
     }
   };
 
+  const normalizeMimeType = (file: File): 'image/jpeg' | 'image/png' | 'image/webp' | null => {
+    const raw = (file.type || '').toLowerCase();
+    if (raw === 'image/jpeg' || raw === 'image/jpg') return 'image/jpeg';
+    if (raw === 'image/png') return 'image/png';
+    if (raw === 'image/webp') return 'image/webp';
+    const name = (file.name || '').toLowerCase();
+    if (name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'image/jpeg';
+    if (name.endsWith('.png')) return 'image/png';
+    if (name.endsWith('.webp')) return 'image/webp';
+    return null;
+  };
+
   const prepareReceiptImage = (
-    file: File
+    file: File,
+    normalizedMime: 'image/jpeg' | 'image/png' | 'image/webp'
   ): Promise<{ dataUrl: string; base64: string; mimeType: 'image/jpeg' | 'image/png' | 'image/webp' }> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('Could not read the selected image file.'));
       reader.onload = () => {
         const originalDataUrl = String(reader.result || '');
-        const fallbackMime = file.type as 'image/jpeg' | 'image/png' | 'image/webp';
         const fallbackBase64 = originalDataUrl.split(',')[1] || '';
 
-        // Resize/compress large photos so mobile receipts stay well under server payload limits
+        // Always resize/compress photos >500KB or >1280px so mobile receipts stay well under server body limits
         const img = new window.Image();
         img.onerror = () => {
           resolve({
             dataUrl: originalDataUrl,
             base64: fallbackBase64,
-            mimeType: fallbackMime,
+            mimeType: normalizedMime,
           });
         };
         img.onload = () => {
           try {
-            const maxDim = 1400;
+            const maxDim = 1280;
             const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-            const shouldCompress = scale < 1 || file.size > 1_200_000;
+            const shouldCompress =
+              scale < 1 || file.size > 500_000 || normalizedMime !== 'image/jpeg';
 
             if (!shouldCompress) {
               resolve({
                 dataUrl: originalDataUrl,
                 base64: fallbackBase64,
-                mimeType: fallbackMime,
+                mimeType: normalizedMime,
               });
               return;
             }
@@ -191,12 +204,14 @@ function TransactionModalContent({
               resolve({
                 dataUrl: originalDataUrl,
                 base64: fallbackBase64,
-                mimeType: fallbackMime,
+                mimeType: normalizedMime,
               });
               return;
             }
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
             ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.82);
+            const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.78);
             const compressedBase64 = compressedDataUrl.split(',')[1] || '';
             resolve({
               dataUrl: compressedDataUrl,
@@ -207,7 +222,7 @@ function TransactionModalContent({
             resolve({
               dataUrl: originalDataUrl,
               base64: fallbackBase64,
-              mimeType: fallbackMime,
+              mimeType: normalizedMime,
             });
           }
         };
@@ -223,18 +238,18 @@ function TransactionModalContent({
     e.target.value = '';
     if (!file) return;
 
-    const allowed = ['image/jpeg', 'image/png', 'image/webp'];
-    if (!allowed.includes(file.type)) {
+    const normalizedMime = normalizeMimeType(file);
+    if (!normalizedMime) {
       setScanStatus({
         kind: 'error',
-        message: 'Please select a JPEG, PNG, or WebP receipt photo.',
+        message: 'Please select a JPG, PNG, or WebP receipt photo.',
       });
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
+    if (file.size > 15 * 1024 * 1024) {
       setScanStatus({
         kind: 'error',
-        message: 'Receipt image must be under 10 MB.',
+        message: 'Receipt image must be under 15 MB.',
       });
       return;
     }
@@ -243,7 +258,7 @@ function TransactionModalContent({
     setScanStatus({ kind: 'idle' });
     setScannedItems([]);
     try {
-      const prepared = await prepareReceiptImage(file);
+      const prepared = await prepareReceiptImage(file, normalizedMime);
       setReceiptPreview(prepared.dataUrl);
       if (!prepared.base64) {
         setScanStatus({
@@ -271,6 +286,14 @@ function TransactionModalContent({
             kind: 'error',
             message:
               'Automatic scanning requires the live server endpoint. Please type the product name and price manually below.',
+          });
+          return;
+        }
+        if (res.status === 413) {
+          setScanStatus({
+            kind: 'error',
+            message:
+              'That photo is too large to scan. Please crop the receipt closer or try a smaller image.',
           });
           return;
         }
@@ -609,9 +632,10 @@ function TransactionModalContent({
                         <Image
                           src={receiptPreview}
                           alt="Uploaded receipt preview"
-                          fill
-                          referrerPolicy="no-referrer"
-                          className="object-cover"
+                          width={56}
+                          height={56}
+                          unoptimized
+                          className="h-full w-full object-cover"
                         />
                       </div>
                       <div className="text-xs text-slate-600 dark:text-slate-300">
@@ -677,24 +701,17 @@ function TransactionModalContent({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-12 gap-1.5 px-1 text-[10px] font-medium uppercase tracking-wide text-slate-400">
-                        <span className="col-span-6 pl-6">Product</span>
-                        <span className="col-span-3">Price ({sym})</span>
-                        <span className="col-span-1 text-center">Qty</span>
-                        <span className="col-span-2 text-right">Action</span>
-                      </div>
-
-                      <div className="space-y-2 max-h-52 overflow-y-auto pr-0.5">
+                      <div className="space-y-2 max-h-60 overflow-y-auto pr-0.5">
                         {scannedItems.map((item) => (
                           <div
                             key={item.id}
-                            className={`grid grid-cols-12 gap-1.5 items-center p-1.5 rounded-lg border transition-colors ${
+                            className={`p-2 rounded-lg border space-y-1.5 transition-colors ${
                               item.selected
                                 ? 'bg-white dark:bg-slate-950/70 border-slate-200 dark:border-slate-700'
                                 : 'bg-slate-100/60 dark:bg-slate-900/40 border-slate-200/60 dark:border-slate-800 opacity-60'
                             }`}
                           >
-                            <div className="col-span-6 flex items-center gap-1.5 min-w-0">
+                            <div className="flex items-center gap-2 min-w-0">
                               <input
                                 type="checkbox"
                                 checked={item.selected}
@@ -708,7 +725,7 @@ function TransactionModalContent({
                                   )
                                 }
                                 aria-label={`Select ${item.productName || 'item'}`}
-                                className="h-3.5 w-3.5 rounded text-teal-500 focus:ring-teal-500 shrink-0"
+                                className="h-4 w-4 rounded text-teal-500 focus:ring-teal-500 shrink-0"
                               />
                               <input
                                 type="text"
@@ -723,56 +740,64 @@ function TransactionModalContent({
                                   )
                                 }
                                 placeholder="Product name"
-                                className="w-full min-w-0 px-2 py-1 text-xs rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500"
+                                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500"
                               />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTitle(item.productName);
+                                  setAmount(item.price);
+                                  setQuantity(item.quantity || '1');
+                                }}
+                                className="px-2 py-1 text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:bg-teal-500/10 rounded-md whitespace-nowrap shrink-0"
+                              >
+                                Use
+                              </button>
                             </div>
-                            <input
-                              type="number"
-                              min="0.01"
-                              step="any"
-                              value={item.price}
-                              onChange={(e) =>
-                                setScannedItems((prev) =>
-                                  prev.map((row) =>
-                                    row.id === item.id
-                                      ? { ...row, price: e.target.value }
-                                      : row
-                                  )
-                                )
-                              }
-                              placeholder="0"
-                              aria-label={`Price for ${item.productName || 'item'}`}
-                              className="col-span-3 w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500"
-                            />
-                            <input
-                              type="number"
-                              min="1"
-                              max="9999"
-                              step="1"
-                              value={item.quantity}
-                              onChange={(e) =>
-                                setScannedItems((prev) =>
-                                  prev.map((row) =>
-                                    row.id === item.id
-                                      ? { ...row, quantity: e.target.value }
-                                      : row
-                                  )
-                                )
-                              }
-                              aria-label={`Quantity for ${item.productName || 'item'}`}
-                              className="col-span-1 w-full min-w-0 px-1 py-1 text-xs text-center font-mono tabular-nums rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setTitle(item.productName);
-                                setAmount(item.price);
-                                setQuantity(item.quantity || '1');
-                              }}
-                              className="col-span-2 text-right pr-1 text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline whitespace-nowrap"
-                            >
-                              Use
-                            </button>
+                            <div className="grid grid-cols-2 gap-2 pl-6">
+                              <label className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                <span className="shrink-0">Price ({sym})</span>
+                                <input
+                                  type="number"
+                                  min="0.01"
+                                  step="any"
+                                  value={item.price}
+                                  onChange={(e) =>
+                                    setScannedItems((prev) =>
+                                      prev.map((row) =>
+                                        row.id === item.id
+                                          ? { ...row, price: e.target.value }
+                                          : row
+                                      )
+                                    )
+                                  }
+                                  placeholder="0"
+                                  aria-label={`Price for ${item.productName || 'item'}`}
+                                  className="w-full min-w-0 px-2 py-1 text-xs font-mono tabular-nums rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500"
+                                />
+                              </label>
+                              <label className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                <span className="shrink-0">Qty</span>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  max="9999"
+                                  step="1"
+                                  value={item.quantity}
+                                  onChange={(e) =>
+                                    setScannedItems((prev) =>
+                                      prev.map((row) =>
+                                        row.id === item.id
+                                          ? { ...row, quantity: e.target.value }
+                                          : row
+                                      )
+                                    )
+                                  }
+                                  aria-label={`Quantity for ${item.productName || 'item'}`}
+                                  className="w-full min-w-0 px-2 py-1 text-xs text-center font-mono tabular-nums rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-teal-500"
+                                />
+                              </label>
+                            </div>
                           </div>
                         ))}
                       </div>

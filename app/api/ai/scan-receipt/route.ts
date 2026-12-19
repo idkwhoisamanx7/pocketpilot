@@ -9,18 +9,61 @@ const ReceiptScanSchema = z.object({
 
 function sanitizeJsonText(raw: string): string {
   const trimmed = raw.trim();
-  if (trimmed.startsWith('```')) {
-    return trimmed
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```$/, '')
-      .trim();
+  const unfenced = trimmed.startsWith('```')
+    ? trimmed
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/, '')
+        .trim()
+    : trimmed;
+  const firstBrace = unfenced.indexOf('{');
+  const lastBrace = unfenced.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return unfenced.slice(firstBrace, lastBrace + 1);
   }
-  return trimmed;
+  return unfenced;
+}
+
+function parseNumericPrice(val: unknown): number {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) && val > 0 ? Math.round(val * 100) / 100 : 0;
+  }
+  if (typeof val === 'string') {
+    const cleaned = val.replace(/[^0-9.,-]/g, '').replace(/,/g, '');
+    const num = Number(cleaned);
+    return Number.isFinite(num) && num > 0 ? Math.round(num * 100) / 100 : 0;
+  }
+  return 0;
+}
+
+function extractInteractionText(interaction: {
+  output_text?: string | null;
+  outputs?: Array<{ type?: string; text?: string }>;
+}): string {
+  if (typeof interaction.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text;
+  }
+  if (Array.isArray(interaction.outputs)) {
+    const textPart = interaction.outputs
+      .map((part) => (part?.type === 'text' && typeof part.text === 'string' ? part.text : ''))
+      .join('\n')
+      .trim();
+    if (textPart) return textPart;
+  }
+  return '';
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json(
+        { error: 'Invalid upload payload. Please try a smaller receipt photo.' },
+        { status: 400 }
+      );
+    }
+
     const parsed = ReceiptScanSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -115,7 +158,14 @@ Rules:
       store: false,
     });
 
-    const rawText = sanitizeJsonText(interaction.output_text || '');
+    const rawText = sanitizeJsonText(
+      extractInteractionText(
+        interaction as {
+          output_text?: string | null;
+          outputs?: Array<{ type?: string; text?: string }>;
+        }
+      )
+    );
     if (!rawText) {
       return NextResponse.json(
         {
@@ -126,7 +176,7 @@ Rules:
       );
     }
 
-    const data = JSON.parse(rawText) as {
+    let data: {
       items?: Array<{
         productName?: unknown;
         price?: unknown;
@@ -134,6 +184,17 @@ Rules:
       }>;
       confidence?: unknown;
     };
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      return NextResponse.json(
+        {
+          error:
+            'Could not parse items from this receipt image. Please try a clearer photo or enter them manually.',
+        },
+        { status: 422 }
+      );
+    }
 
     const rawItems = Array.isArray(data.items) ? data.items : [];
     const items = rawItems
@@ -143,11 +204,7 @@ Rules:
           .replace(/\s+/g, ' ')
           .trim()
           .slice(0, 100);
-        const parsedPrice = Number(entry?.price);
-        const price =
-          Number.isFinite(parsedPrice) && parsedPrice > 0
-            ? Math.round(parsedPrice * 100) / 100
-            : 0;
+        const price = parseNumericPrice(entry?.price);
         const parsedQty = Math.floor(Number(entry?.quantity));
         const quantity =
           Number.isFinite(parsedQty) && parsedQty >= 1
