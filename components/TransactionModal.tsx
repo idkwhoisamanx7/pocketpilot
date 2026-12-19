@@ -25,6 +25,7 @@ import {
   type Transaction,
 } from '@/lib/types';
 import { formatCurrency, toISODate } from '@/lib/finance-engine';
+import { scanReceiptLocally } from '@/lib/receipt-ocr';
 
 interface TransactionModalProps {
   open: boolean;
@@ -116,6 +117,7 @@ function TransactionModalContent({
     !editingTransaction && openReceiptScanner && initialType === 'expense'
   );
   const [scanning, setScanning] = useState(false);
+  const [scanningLabel, setScanningLabel] = useState('Reading receipt...');
   const [scanStatus, setScanStatus] = useState<{
     kind: 'idle' | 'success' | 'error';
     message?: string;
@@ -255,63 +257,19 @@ function TransactionModalContent({
     }
 
     setScanning(true);
+    setScanningLabel('Scanning individual items...');
     setScanStatus({ kind: 'idle' });
     setScannedItems([]);
-    try {
-      const prepared = await prepareReceiptImage(file, normalizedMime);
-      setReceiptPreview(prepared.dataUrl);
-      if (!prepared.base64) {
-        setScanStatus({
-          kind: 'error',
-          message: 'Could not read image data. Please enter product name and price manually.',
-        });
-        return;
-      }
 
-      const res = await fetch('/api/ai/scan-receipt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: prepared.base64,
-          mimeType: prepared.mimeType,
-        }),
-      });
-
-      const contentType = res.headers.get('content-type') || '';
-      const data = contentType.includes('application/json') ? await res.json() : null;
-
-      if (!res.ok) {
-        if (res.status === 404) {
-          setScanStatus({
-            kind: 'error',
-            message:
-              'Automatic scanning requires the live server endpoint. Please type the product name and price manually below.',
-          });
-          return;
-        }
-        if (res.status === 413) {
-          setScanStatus({
-            kind: 'error',
-            message:
-              'That photo is too large to scan. Please crop the receipt closer or try a smaller image.',
-          });
-          return;
-        }
-        setScanStatus({
-          kind: 'error',
-          message:
-            data?.error ||
-            'Automatic extraction unavailable — enter the product name and price manually below.',
-        });
-        return;
-      }
-
-      const rawItems: Array<{
+    const applyExtractedItems = (
+      rawItems: Array<{
         productName?: unknown;
         price?: unknown;
         quantity?: unknown;
-      }> = Array.isArray(data?.items) ? data.items : [];
-
+      }>,
+      confidenceRaw?: unknown,
+      sourceLabel: 'server' | 'device' = 'server'
+    ) => {
       const parsedItems = rawItems
         .map((item, idx) => {
           const productName =
@@ -334,13 +292,23 @@ function TransactionModalContent({
         })
         .filter((item) => item.productName.length > 0 || item.price.length > 0);
 
+      const confidence =
+        confidenceRaw === 'high' ||
+        confidenceRaw === 'medium' ||
+        confidenceRaw === 'low'
+          ? confidenceRaw
+          : 'medium';
+
       if (parsedItems.length === 0) {
         setScanStatus({
           kind: 'error',
           message:
-            'Could not read individual items clearly from this receipt. Please enter them manually below.',
+            'Could not read individual items clearly from this image. Try a brighter, closer photo or enter them manually below.',
         });
-      } else if (parsedItems.length === 1) {
+        return false;
+      }
+
+      if (parsedItems.length === 1) {
         // Single item receipt: fill the form directly
         const only = parsedItems[0];
         if (only.productName) setTitle(only.productName);
@@ -348,10 +316,10 @@ function TransactionModalContent({
         setQuantity(only.quantity);
         setScanStatus({
           kind: 'success',
-          confidence: data?.confidence || 'medium',
+          confidence,
           message:
             only.productName && only.price
-              ? 'Scanned 1 item into the form below. You can edit it before saving.'
+              ? `Scanned 1 item${sourceLabel === 'device' ? ' on device' : ''} into the form below. Review or edit before saving.`
               : only.productName
                 ? 'Found product name, but price was unclear. Enter the price manually below.'
                 : 'Found price, but product name was unclear. Enter the product name manually below.',
@@ -361,15 +329,70 @@ function TransactionModalContent({
         setScannedItems(parsedItems);
         setScanStatus({
           kind: 'success',
-          confidence: data?.confidence || 'medium',
-          message: `Found ${parsedItems.length} separate items. Review them below and save them as separate expenses, or click "Use" to fill one into the form.`,
+          confidence,
+          message: `Found ${parsedItems.length} separate items${sourceLabel === 'device' ? ' on device' : ''}. Review them below and save as separate expenses, or click "Use" for one.`,
         });
+      }
+      return true;
+    };
+
+    try {
+      const prepared = await prepareReceiptImage(file, normalizedMime);
+      setReceiptPreview(prepared.dataUrl);
+      if (!prepared.base64) {
+        setScanStatus({
+          kind: 'error',
+          message: 'Could not read image data. Please enter product name and price manually.',
+        });
+        return;
+      }
+
+      const isStaticHost =
+        typeof window !== 'undefined' &&
+        window.location.hostname.endsWith('.github.io');
+
+      let serverSucceeded = false;
+
+      if (!isStaticHost) {
+        try {
+          const controller = new AbortController();
+          const timer = window.setTimeout(() => controller.abort(), 20000);
+          const res = await fetch('/api/ai/scan-receipt', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              imageBase64: prepared.base64,
+              mimeType: prepared.mimeType,
+            }),
+            signal: controller.signal,
+          }).finally(() => window.clearTimeout(timer));
+
+          const contentType = res.headers.get('content-type') || '';
+          const data = contentType.includes('application/json')
+            ? await res.json()
+            : null;
+
+          if (res.ok && data && Array.isArray(data.items)) {
+            serverSucceeded = true;
+            applyExtractedItems(data.items, data.confidence, 'server');
+          }
+        } catch {
+          // Server endpoint unreachable or timed out — fall through to on-device OCR
+        }
+      }
+
+      if (!serverSucceeded) {
+        // Seamless automatic fallback: real browser-side OCR (works on GitHub Pages, offline, and if server route is unavailable)
+        const localResult = await scanReceiptLocally(prepared.dataUrl, (label) => {
+          setScanningLabel(label);
+        });
+        applyExtractedItems(localResult.items, localResult.confidence, 'device');
       }
     } catch {
       setScanStatus({
         kind: 'error',
         message:
-          'Could not reach the receipt scanner. Please enter the product name and price manually below.',
+          'Could not read this photo clearly. Try a sharper image or enter the product name and price manually below.',
       });
     } finally {
       setScanning(false);
@@ -640,7 +663,7 @@ function TransactionModalContent({
                       </div>
                       <div className="text-xs text-slate-600 dark:text-slate-300">
                         {scanning
-                          ? 'Scanning individual items...'
+                          ? scanningLabel
                           : scannedItems.length > 0
                             ? `${scannedItems.length} items detected — kept separate below.`
                             : 'Receipt attached — review product name and price below.'}
