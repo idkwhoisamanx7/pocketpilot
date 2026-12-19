@@ -12,6 +12,10 @@ import {
   RotateCcw,
   Bell,
   AlertCircle,
+  Download,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
 } from 'lucide-react';
 import { usePocketPilot } from '../PocketPilotProvider';
 import { CURRENCY_CONFIG, type CurrencyCode } from '@/lib/types';
@@ -19,10 +23,14 @@ import {
   ANIMAL_AVATARS,
   resolveAvatarSource,
 } from '@/lib/animal-avatars';
+import { exportReportAsPdf, exportReportAsPng } from '@/lib/export-report';
 
 export function SettingsView() {
   const {
     profile,
+    transactions,
+    budgets,
+    goals,
     isDemoMode,
     updateUserProfile,
     changePassword,
@@ -55,6 +63,7 @@ export function SettingsView() {
   const [confirmPwd, setConfirmPwd] = useState('');
   const [pwdError, setPwdError] = useState<string | null>(null);
   const [savingPwd, setSavingPwd] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'pdf' | 'png' | null>(null);
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -138,6 +147,42 @@ export function SettingsView() {
       setPwdError(err instanceof Error ? err.message : 'Could not change password.');
     } finally {
       setSavingPwd(false);
+    }
+  };
+
+  const handleExport = async (format: 'pdf' | 'png') => {
+    if (exportingFormat) return;
+    setExportingFormat(format);
+    try {
+      const payload = { profile, transactions, budgets, goals };
+      if (format === 'pdf') {
+        const result = await exportReportAsPdf(payload);
+        pushToast({
+          title: 'PDF Report Exported',
+          description: `Saved ${result.transactions} transaction${result.transactions === 1 ? '' : 's'} across ${result.pages} page${result.pages === 1 ? '' : 's'}.`,
+          variant: 'success',
+        });
+      } else {
+        const result = await exportReportAsPng(payload);
+        pushToast({
+          title: 'PNG Report Exported',
+          description: result.truncated
+            ? `Saved the latest ${result.transactions} transactions. Export as PDF to include every record.`
+            : `Saved ${result.transactions} transaction${result.transactions === 1 ? '' : 's'} and budget summary as PNG.`,
+          variant: result.truncated ? 'warning' : 'success',
+        });
+      }
+    } catch (err: unknown) {
+      pushToast({
+        title: `Could Not Export ${format.toUpperCase()}`,
+        description:
+          err instanceof Error
+            ? err.message
+            : 'Please try again in a moment.',
+        variant: 'danger',
+      });
+    } finally {
+      setExportingFormat(null);
     }
   };
 
@@ -378,6 +423,54 @@ export function SettingsView() {
           >
             <Sun className="h-3.5 w-3.5" />
             Daylight
+          </button>
+        </div>
+      </div>
+
+      {/* Export Transaction History & Budget Data */}
+      <div className="rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <Download className="h-4 w-4 text-teal-500" />
+            Export Financial Data
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Download all {transactions.length} transaction
+            {transactions.length === 1 ? '' : 's'}, {budgets.length} category
+            budget{budgets.length === 1 ? '' : 's'}
+            {goals.length > 0
+              ? `, and ${goals.length} savings goal${goals.length === 1 ? '' : 's'}`
+              : ''}{' '}
+            as a report file.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleExport('pdf')}
+            disabled={exportingFormat !== null}
+            className="px-4 py-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+          >
+            {exportingFormat === 'pdf' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <FileText className="h-3.5 w-3.5" />
+            )}
+            {exportingFormat === 'pdf' ? 'Generating PDF...' : 'Export PDF'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExport('png')}
+            disabled={exportingFormat !== null}
+            className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+          >
+            {exportingFormat === 'png' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <ImageIcon className="h-3.5 w-3.5" />
+            )}
+            {exportingFormat === 'png' ? 'Generating PNG...' : 'Export PNG'}
           </button>
         </div>
       </div>
